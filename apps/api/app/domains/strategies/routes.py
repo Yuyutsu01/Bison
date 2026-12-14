@@ -12,8 +12,9 @@ from sqlalchemy import select, desc
 from sqlalchemy.orm import selectinload
 
 from app.db.session import get_db
-from app.db.models import StrategyModel, StrategyVersionModel
+from app.db.models import StrategyModel, StrategyVersionModel, BacktestRunModel
 from app.core.security import get_current_user_id
+from app.db.maintenance import purge_backtest_runs
 from app.domains.strategies.schemas import StrategyDSL
 from app.domains.strategies.validator import StrategyValidator
 
@@ -31,6 +32,10 @@ class StrategyResponse(BaseModel):
     description: str | None
     current_version: int
     created_at: str
+    symbol: str | None = None
+    timeframe: str | None = None
+    entry_rule_count: int = 0
+    exit_rule_count: int = 0
 
 
 class StrategyDetailResponse(BaseModel):
@@ -80,7 +85,11 @@ async def create_strategy(
         name=strategy.name,
         description=strategy.description,
         current_version=strategy.current_version,
-        created_at=strategy.created_at.isoformat()
+        created_at=strategy.created_at.isoformat(),
+        symbol=dsl.instrument.symbol,
+        timeframe=dsl.instrument.timeframe.value,
+        entry_rule_count=len(dsl.entry.conditions),
+        exit_rule_count=len(dsl.exit.conditions),
     )
 
 
@@ -90,19 +99,29 @@ async def list_strategies(
     db: AsyncSession = Depends(get_db)
 ):
     result = await db.execute(
-        select(StrategyModel).where(StrategyModel.user_id == user_id).order_by(desc(StrategyModel.created_at))
+        select(StrategyModel)
+        .options(selectinload(StrategyModel.versions))
+        .where(StrategyModel.user_id == user_id)
+        .order_by(desc(StrategyModel.created_at))
     )
     strategies = result.scalars().all()
-    return [
-        StrategyResponse(
+    out = []
+    for s in strategies:
+        latest = max(s.versions, key=lambda v: v.version) if s.versions else None
+        dsl = (latest.dsl_json or {}) if latest else {}
+        inst = dsl.get("instrument") or {}
+        out.append(StrategyResponse(
             id=s.id,
             name=s.name,
             description=s.description,
             current_version=s.current_version,
-            created_at=s.created_at.isoformat()
-        )
-        for s in strategies
-    ]
+            created_at=s.created_at.isoformat(),
+            symbol=inst.get("symbol"),
+            timeframe=inst.get("timeframe"),
+            entry_rule_count=len((dsl.get("entry") or {}).get("conditions") or []),
+            exit_rule_count=len((dsl.get("exit") or {}).get("conditions") or []),
+        ))
+    return out
 
 
 @router.get("/{strategy_id}", response_model=StrategyDetailResponse)
@@ -150,6 +169,8 @@ async def create_strategy_version(
 
     new_version_num = strategy.current_version + 1
     strategy.current_version = new_version_num
+    strategy.name = dsl.name
+    strategy.description = dsl.description
     dsl.version = new_version_num
 
     version = StrategyVersionModel(
@@ -167,3 +188,36 @@ async def create_strategy_version(
         current_version=strategy.current_version,
         dsl=dsl
     )
+
+
+@router.delete("/{strategy_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_strategy(
+    strategy_id: str,
+    user_id: str = Depends(get_current_user_id),
+    db: AsyncSession = Depends(get_db)
+):
+    """Deletes a strategy, all of its versions, and every backtest run executed against them."""
+    result = await db.execute(
+        select(StrategyModel)
+        .options(selectinload(StrategyModel.versions))
+        .where(StrategyModel.id == strategy_id, StrategyModel.user_id == user_id)
+    )
+    strategy = result.scalars().first()
+    if not strategy:
+        raise HTTPException(status_code=404, detail="Strategy not found.")
+
+    version_ids = [v.id for v in strategy.versions]
+    if version_ids:
+        runs = (await db.execute(
+            select(BacktestRunModel.id, BacktestRunModel.status)
+            .where(BacktestRunModel.strategy_version_id.in_(version_ids))
+        )).all()
+        if any(r.status in ("QUEUED", "RUNNING", "CANCELLING") for r in runs):
+            raise HTTPException(
+                status_code=409,
+                detail="Strategy has an active backtest. Cancel it before deleting the strategy."
+            )
+        await purge_backtest_runs(db, [r.id for r in runs])
+
+    await db.delete(strategy)
+    await db.commit()

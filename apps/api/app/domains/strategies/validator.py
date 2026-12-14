@@ -20,6 +20,13 @@ SUPPORTED_INDICATORS = {
 }
 
 
+SUPPORTED_TIMEFRAMES = ["5m", "15m", "1h", "1d"]
+OUTPUT_SELECTORS = {
+    "BB": ("band", {"upper", "middle", "lower"}),
+    "MACD": ("output", {"macd", "signal", "histogram"}),
+}
+
+
 class StrategyValidationError(Exception):
     """Raised when strategy validation fails with structured errors."""
     def __init__(self, errors: List[str]):
@@ -33,6 +40,13 @@ class StrategyValidator:
     @classmethod
     def validate(cls, dsl: StrategyDSL) -> List[str]:
         errors: List[str] = []
+
+        # 0. Timeframe must be derivable from the available 5-minute datasets
+        if dsl.instrument.timeframe.value not in SUPPORTED_TIMEFRAMES:
+            errors.append(
+                f"Timeframe '{dsl.instrument.timeframe.value}' is not available. "
+                f"Supported timeframes: {', '.join(SUPPORTED_TIMEFRAMES)}."
+            )
 
         # 1. Validate Entry Conditions
         if not dsl.entry.conditions:
@@ -76,6 +90,13 @@ class StrategyValidator:
 
             params = getattr(operand, "parameters", {})
             required_params = SUPPORTED_INDICATORS[indicator_name]
+
+            if indicator_name in OUTPUT_SELECTORS:
+                key, allowed = OUTPUT_SELECTORS[indicator_name]
+                if key in params and str(params[key]).lower() not in allowed:
+                    errors.append(
+                        f"{label}: Indicator '{indicator_name}' {key} must be one of {sorted(allowed)}."
+                    )
 
             for param in required_params:
                 if param not in params:

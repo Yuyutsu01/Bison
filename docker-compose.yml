@@ -42,24 +42,12 @@ services:
     environment:
       - DATABASE_URL=postgresql+asyncpg://bison_user:bison_password@db:5432/bison_db
       - REDIS_URL=redis://redis:6379/0
-      - SECRET_KEY=super-secret-development-key-change-in-production-1234567890
-    depends_on:
-      db:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-
-  worker:
-    build:
-      context: ./apps/api
-      dockerfile: Dockerfile
-    container_name: bison_worker
-    restart: always
-    command: python -m app.domains.jobs.worker
-    environment:
-      - DATABASE_URL=postgresql+asyncpg://bison_user:bison_password@db:5432/bison_db
-      - REDIS_URL=redis://redis:6379/0
-      - SECRET_KEY=super-secret-development-key-change-in-production-1234567890
+      - SECRET_KEY=${SECRET_KEY:-super-secret-development-key-change-in-production-1234567890}
+      - CORS_ORIGINS=http://localhost:3000,http://127.0.0.1:3000
+      - BISON_DATA_DIR=/app/data/fixtures
+    volumes:
+      # Backtests run in-process (FastAPI background tasks) against these OHLCV fixtures.
+      - ./data:/app/data:ro
     depends_on:
       db:
         condition: service_healthy
@@ -70,6 +58,8 @@ services:
     build:
       context: ./apps/web
       dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: http://localhost:8000/api/v1
     container_name: bison_web
     restart: always
     ports:

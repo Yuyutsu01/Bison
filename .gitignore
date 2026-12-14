@@ -64,3 +64,6 @@ htmlcov/
 *.sqlite3
 *.db
 docker_data/
+
+# TypeScript incremental build info
+*.tsbuildinfo

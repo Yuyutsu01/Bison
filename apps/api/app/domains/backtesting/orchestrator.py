@@ -99,22 +99,27 @@ class BacktestOrchestrator:
         else:
             slippage_model = ZeroSlippage()
 
-        # 4. Initialize Core Simulation Engine
+        total_bars = len(df)
+
+        def _on_progress(processed: int, total: int) -> None:
+            if progress_callback:
+                pct = round((processed / total) * 100.0, 2) if total else 100.0
+                progress_callback(processed, total, pct)
+
+        # 4. Initialize Core Simulation Engine (progress + cancellation are checked inside the bar loop)
         engine = BacktestEngine(
             strategy=strategy,
             initial_capital=config.initial_capital,
             slippage_model=slippage_model,
-            cost_profile_version=cost_profile_version
+            cost_profile_version=cost_profile_version,
+            progress_callback=_on_progress,
+            cancellation_check=cancellation_check,
+            progress_interval=max(25, total_bars // 100)
         )
 
-        total_bars = len(df)
         sim_start_time = time.perf_counter()
 
         # 5. Execute Simulation
-        # If cancellation_check is supplied, verify cancellation
-        if cancellation_check and cancellation_check():
-            raise JobCancelledError("Backtest was cancelled during execution.")
-
         result = engine.run(df)
 
         sim_end_time = time.perf_counter()
@@ -122,9 +127,6 @@ class BacktestOrchestrator:
         total_duration = sim_end_time - start_time
 
         bars_per_sec = total_bars / sim_duration if sim_duration > 0 else 0.0
-
-        if progress_callback:
-            progress_callback(total_bars, total_bars, 100.0)
 
         metrics = {
             "dataset_load_duration": 0.0,

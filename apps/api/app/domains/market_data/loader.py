@@ -5,9 +5,93 @@ Loads OHLCV data for Indian market instruments (NIFTY, BANKNIFTY, Equities)
 and performs data hygiene checks (duplicate detection, missing candles, invalid OHLC relationships).
 """
 
+import os
 from dataclasses import dataclass
-from typing import List, Dict, Any, Tuple
+from pathlib import Path
+from typing import List, Dict, Any, Tuple, Optional
 import pandas as pd
+
+
+# Symbol -> fixture file name. Every instrument exposed by /instruments has a dataset.
+DATASET_FILES: Dict[str, str] = {
+    "NIFTY": "nifty_5m.csv",
+    "NIFTY50": "nifty_5m.csv",
+    "BANKNIFTY": "banknifty_5m.csv",
+    "FINNIFTY": "finnifty_5m.csv",
+    "RELIANCE": "reliance_5m.csv",
+    "TCS": "tcs_5m.csv",
+    "INFY": "infy_5m.csv",
+    "HDFCBANK": "hdfcbank_5m.csv",
+    "ICICIBANK": "icicibank_5m.csv",
+}
+DEFAULT_DATASET_FILE = "equity_5m.csv"
+
+# Pandas resample rules for supported strategy timeframes (source data is 5-minute bars).
+TIMEFRAME_RULES: Dict[str, Optional[str]] = {
+    "5m": None,
+    "15m": "15min",
+    "1h": "60min",
+    "1d": "1D",
+}
+
+
+class DatasetNotFoundError(FileNotFoundError):
+    error_code = "DATASET_NOT_FOUND"
+
+
+def _candidate_data_dirs() -> List[Path]:
+    dirs: List[Path] = []
+    env_dir = os.getenv("BISON_DATA_DIR")
+    if env_dir:
+        dirs.append(Path(env_dir))
+    here = Path(__file__).resolve()
+    # Walk up from this module looking for a data/fixtures folder (repo checkout or /app in Docker).
+    for parent in here.parents:
+        dirs.append(parent / "data" / "fixtures")
+    dirs.append(Path.cwd() / "data" / "fixtures")
+    dirs.append(Path.cwd().parent.parent / "data" / "fixtures")
+    return dirs
+
+
+def resolve_dataset_path(symbol: str) -> str:
+    """Locates the OHLCV fixture for a symbol, independent of the process working directory."""
+    file_name = DATASET_FILES.get(symbol.upper(), DEFAULT_DATASET_FILE)
+    for d in _candidate_data_dirs():
+        candidate = d / file_name
+        if candidate.is_file():
+            return str(candidate)
+    raise DatasetNotFoundError(f"No market dataset '{file_name}' found for symbol '{symbol}'.")
+
+
+def resample_ohlcv(df: pd.DataFrame, timeframe: str) -> pd.DataFrame:
+    """
+    Aggregates 5-minute bars to a coarser timeframe.
+
+    Bars are bucketed per trading session so intraday buckets never straddle two days.
+    Bucket timestamps are the bucket *open* time, matching the source convention.
+    """
+    if timeframe not in TIMEFRAME_RULES:
+        raise ValueError(
+            f"Timeframe '{timeframe}' is not supported by the available 5-minute datasets. "
+            f"Supported: {', '.join(TIMEFRAME_RULES)}."
+        )
+    rule = TIMEFRAME_RULES[timeframe]
+    if rule is None:
+        return df
+
+    work = df.copy()
+    work["timestamp"] = pd.to_datetime(work["timestamp"])
+    work = work.set_index("timestamp")
+    agg = {"open": "first", "high": "max", "low": "min", "close": "last"}
+    if "volume" in work.columns:
+        agg["volume"] = "sum"
+
+    # Anchor intraday buckets to the 09:15 NSE session open.
+    offset = "9h15min" if rule != "1D" else None
+    resampled = work.resample(rule, offset=offset).agg(agg) if offset else work.resample(rule).agg(agg)
+    resampled = resampled.dropna(subset=["open", "close"]).reset_index()
+    resampled["timestamp"] = resampled["timestamp"].dt.strftime("%Y-%m-%d %H:%M:%S")
+    return resampled
 
 
 @dataclass
@@ -28,6 +112,12 @@ class MarketDataLoader:
     def load_from_csv(cls, file_path: str, symbol: str) -> Tuple[pd.DataFrame, DataQualityReport]:
         df = pd.read_csv(file_path)
         return cls.process_and_validate(df, symbol)
+
+    @classmethod
+    def load_for_instrument(cls, symbol: str, timeframe: str = "5m") -> Tuple[pd.DataFrame, DataQualityReport]:
+        """Loads the registered dataset for a symbol and resamples it to the strategy timeframe."""
+        df, report = cls.load_from_csv(resolve_dataset_path(symbol), symbol)
+        return resample_ohlcv(df, timeframe), report
 
     @classmethod
     def process_and_validate(cls, df: pd.DataFrame, symbol: str) -> Tuple[pd.DataFrame, DataQualityReport]:

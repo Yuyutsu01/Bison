@@ -21,9 +21,10 @@ from app.db.session import get_db
 from app.db.models import (
     BacktestRunModel, StrategyVersionModel, StrategyModel, TradeModel,
     OrderModel, ExecutionModel, PortfolioModel, PositionModel,
-    PortfolioSnapshotModel, RiskEventModel, TransactionCostModel
+    PortfolioSnapshotModel, RiskEventModel, TransactionCostModel, CostProfileVersionModel
 )
 from app.core.security import get_current_user_id
+from app.db.maintenance import purge_backtest_runs
 from app.domains.jobs.worker import execute_backtest_job
 from app.domains.backtesting.configuration import BacktestConfiguration, RunIdentityCalculator, ENGINE_VERSION
 from app.domains.backtesting.state_machine import BacktestStatus, BacktestStateMachine
@@ -34,9 +35,9 @@ router = APIRouter(prefix="/backtests", tags=["Backtesting"])
 class CreateBacktestRequest(BaseModel):
     strategy_id: str
     version: Optional[int] = None
-    initial_capital: float = Field(default=100000.0, gt=0)
+    initial_capital: float = Field(default=100000.0, gt=0, le=1e12)
     dataset_id: str = "DEFAULT_NIFTY_5M"
-    slippage_type: str = "ZERO"
+    slippage_type: str = Field(default="ZERO", pattern="^(ZERO|FIXED_POINTS|PERCENTAGE)$")
     slippage_value: float = Field(default=0.0, ge=0)
     cost_profile_version_id: Optional[str] = None
 
@@ -82,9 +83,18 @@ class BacktestSummaryDTO(BaseModel):
     total_net_pnl: Optional[float] = None
     total_trades: int = 0
     win_rate: Optional[float] = None
+    profit_factor: Optional[float] = None
     sharpe_ratio: Optional[float] = None
     max_drawdown_percent: Optional[float] = None
+    symbol: Optional[str] = None
+    timeframe: Optional[str] = None
+    slippage_type: Optional[str] = None
+    slippage_value: Optional[float] = None
+    cost_profile_version_id: Optional[str] = None
+    total_transaction_costs: Optional[float] = None
     created_at: str
+    started_at: Optional[str] = None
+    completed_at: Optional[str] = None
 
 
 class TradeDTO(BaseModel):
@@ -179,6 +189,41 @@ class BacktestDetailDTO(BacktestSummaryDTO):
     portfolio: Optional[PortfolioDTO] = None
 
 
+def _summary_fields(r: BacktestRunModel) -> dict:
+    """Common summary fields shared by list/detail responses."""
+    cfg = r.configuration_json or {}
+    metrics = r.execution_metrics_json or {}
+    strat = r.strategy_version.strategy if r.strategy_version and r.strategy_version.strategy else None
+    return dict(
+        id=r.id,
+        strategy_id=strat.id if strat else "",
+        strategy_name=strat.name if strat else "Strategy",
+        status=r.status,
+        progress=r.progress or 0.0,
+        run_identity=r.run_identity,
+        engine_version=r.engine_version,
+        error_code=r.error_code,
+        error_message=r.error_message,
+        initial_capital=r.initial_capital,
+        final_capital=r.final_capital,
+        total_net_pnl=r.total_net_pnl,
+        total_trades=r.total_trades or 0,
+        win_rate=r.win_rate,
+        profit_factor=r.profit_factor,
+        sharpe_ratio=r.sharpe_ratio,
+        max_drawdown_percent=r.max_drawdown_percent,
+        symbol=cfg.get("instrument_id") or metrics.get("symbol"),
+        timeframe=cfg.get("timeframe"),
+        slippage_type=cfg.get("slippage_type"),
+        slippage_value=cfg.get("slippage_value"),
+        cost_profile_version_id=r.cost_profile_version_id,
+        total_transaction_costs=metrics.get("total_transaction_costs"),
+        created_at=r.created_at.isoformat(),
+        started_at=r.started_at.isoformat() if r.started_at else None,
+        completed_at=r.completed_at.isoformat() if r.completed_at else None,
+    )
+
+
 @router.post("", response_model=BacktestSummaryDTO, status_code=status.HTTP_202_ACCEPTED)
 async def run_backtest(
     req: CreateBacktestRequest,
@@ -211,10 +256,21 @@ async def run_backtest(
     if not target_version:
         raise HTTPException(status_code=404, detail=f"Strategy version v{target_ver_num} not found.")
 
+    if req.slippage_type == "PERCENTAGE" and req.slippage_value > 0.05:
+        raise HTTPException(
+            status_code=422,
+            detail="Percentage slippage is a fraction (0.0005 = 0.05%) and must not exceed 0.05 (5%)."
+        )
+
+    if req.cost_profile_version_id:
+        cpv = await db.get(CostProfileVersionModel, req.cost_profile_version_id)
+        if not cpv:
+            raise HTTPException(status_code=404, detail="Cost profile version not found.")
+
     # 2. Build Configuration & Deterministic Run Identity
     dsl_dict = target_version.dsl_json or {}
     instrument_dict = dsl_dict.get("instrument", {})
-    inst_symbol = instrument_dict.get("symbol", "NIFTY50") if isinstance(instrument_dict, dict) else "NIFTY50"
+    inst_symbol = instrument_dict.get("symbol", "NIFTY") if isinstance(instrument_dict, dict) else "NIFTY50"
     inst_tf = instrument_dict.get("timeframe", "5m") if isinstance(instrument_dict, dict) else "5m"
 
     config = BacktestConfiguration(
@@ -254,6 +310,8 @@ async def run_backtest(
             run_identity=active_dup.run_identity,
             engine_version=active_dup.engine_version,
             initial_capital=active_dup.initial_capital,
+            symbol=inst_symbol,
+            timeframe=inst_tf,
             created_at=active_dup.created_at.isoformat()
         )
 
@@ -287,6 +345,11 @@ async def run_backtest(
         run_identity=backtest_run.run_identity,
         engine_version=backtest_run.engine_version,
         initial_capital=backtest_run.initial_capital,
+        symbol=inst_symbol,
+        timeframe=inst_tf,
+        slippage_type=req.slippage_type,
+        slippage_value=req.slippage_value,
+        cost_profile_version_id=req.cost_profile_version_id,
         created_at=backtest_run.created_at.isoformat()
     )
 
@@ -316,28 +379,7 @@ async def list_backtests(
 
     result = await db.execute(query)
     runs = result.scalars().all()
-    return [
-        BacktestSummaryDTO(
-            id=r.id,
-            strategy_id=r.strategy_version.strategy.id if r.strategy_version and r.strategy_version.strategy else "",
-            strategy_name=r.strategy_version.strategy.name if r.strategy_version and r.strategy_version.strategy else "Strategy",
-            status=r.status,
-            progress=r.progress or 0.0,
-            run_identity=r.run_identity,
-            engine_version=r.engine_version,
-            error_code=r.error_code,
-            error_message=r.error_message,
-            initial_capital=r.initial_capital,
-            final_capital=r.final_capital,
-            total_net_pnl=r.total_net_pnl,
-            total_trades=r.total_trades,
-            win_rate=r.win_rate,
-            sharpe_ratio=r.sharpe_ratio,
-            max_drawdown_percent=r.max_drawdown_percent,
-            created_at=r.created_at.isoformat()
-        )
-        for r in runs
-    ]
+    return [BacktestSummaryDTO(**_summary_fields(r)) for r in runs]
 
 
 @router.get("/{backtest_id}/status", response_model=BacktestStatusDTO)
@@ -452,7 +494,7 @@ async def get_backtest(
             entry_indicators=t.entry_indicators_json,
             exit_indicators=t.exit_indicators_json
         )
-        for t in run.trades
+        for t in sorted(run.trades, key=lambda x: x.trade_identifier)
     ]
 
     portfolio_dto = None
@@ -470,27 +512,11 @@ async def get_backtest(
         )
 
     return BacktestDetailDTO(
-        id=run.id,
-        strategy_id=run.strategy_version.strategy.id if run.strategy_version and run.strategy_version.strategy else "",
-        strategy_name=run.strategy_version.strategy.name if run.strategy_version and run.strategy_version.strategy else "Strategy",
-        status=run.status,
-        progress=run.progress or 0.0,
-        run_identity=run.run_identity,
-        engine_version=run.engine_version,
-        error_code=run.error_code,
-        error_message=run.error_message,
-        initial_capital=run.initial_capital,
-        final_capital=run.final_capital,
-        total_net_pnl=run.total_net_pnl,
-        total_trades=run.total_trades,
-        win_rate=run.win_rate,
-        sharpe_ratio=run.sharpe_ratio,
-        max_drawdown_percent=run.max_drawdown_percent,
+        **_summary_fields(run),
         equity_curve=run.equity_curve_json,
         execution_metrics=run.execution_metrics_json,
         trades=trades_dto,
         portfolio=portfolio_dto,
-        created_at=run.created_at.isoformat()
     )
 
 
@@ -504,6 +530,7 @@ async def get_backtest_orders(
         select(OrderModel)
         .join(BacktestRunModel)
         .where(OrderModel.backtest_run_id == backtest_id, BacktestRunModel.user_id == user_id)
+        .order_by(OrderModel.created_at)
     )
     orders = result.scalars().all()
     return [
@@ -536,6 +563,7 @@ async def get_backtest_executions(
         select(ExecutionModel)
         .join(BacktestRunModel)
         .where(ExecutionModel.backtest_run_id == backtest_id, BacktestRunModel.user_id == user_id)
+        .order_by(ExecutionModel.timestamp)
     )
     executions = result.scalars().all()
     return [
@@ -625,6 +653,7 @@ async def get_backtest_risk_events(
         select(RiskEventModel)
         .join(BacktestRunModel)
         .where(RiskEventModel.backtest_run_id == backtest_id, BacktestRunModel.user_id == user_id)
+        .order_by(RiskEventModel.timestamp)
     )
     events = result.scalars().all()
     return [
@@ -709,3 +738,22 @@ async def get_backtest_costs(
         )
         for c in costs
     ]
+
+
+
+@router.delete("/{backtest_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_backtest(
+    backtest_id: str,
+    user_id: str = Depends(get_current_user_id),
+    db: AsyncSession = Depends(get_db)
+):
+    """Deletes a finished backtest run and all of its persisted results."""
+    run = (await db.execute(
+        select(BacktestRunModel).where(BacktestRunModel.id == backtest_id, BacktestRunModel.user_id == user_id)
+    )).scalars().first()
+    if not run:
+        raise HTTPException(status_code=404, detail="Backtest run not found.")
+    if run.status in (BacktestStatus.QUEUED.value, BacktestStatus.RUNNING.value, BacktestStatus.CANCELLING.value):
+        raise HTTPException(status_code=409, detail="Cancel the backtest before deleting it.")
+    await purge_backtest_runs(db, [run.id])
+    await db.commit()

@@ -4,37 +4,57 @@ Bison FastAPI Server Entry Point.
 Configures OpenAPI docs, CORS middleware, API routers, startup hooks, and health checks.
 """
 
+import logging
+import os
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import text
+
 from app.db.base import Base
-from app.db.session import async_engine
+from app.db.session import async_engine, AsyncSessionLocal
 from app.domains.auth.routes import router as auth_router
 from app.domains.strategies.routes import router as strategy_router
 from app.domains.instruments.routes import router as instrument_router
 from app.domains.backtesting.routes import router as backtest_router
 from app.domains.costs.routes import router as cost_router
+from app.domains.costs.seed import seed_default_cost_profiles
+
+logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
+logger = logging.getLogger("bison.api")
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    """Creates tables (if missing) and seeds reference data before serving requests."""
+    async with async_engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    async with AsyncSessionLocal() as db:
+        inserted = await seed_default_cost_profiles(db)
+        if inserted:
+            logger.info(f"Seeded {inserted} default cost profile(s).")
+    yield
+
 
 app = FastAPI(
     title="Bison Algorithmic Trading Platform API",
     description="Production-grade event-driven backtesting and quantitative strategy API for Indian market traders.",
-    version="1.0.0"
+    version="1.0.0",
+    lifespan=lifespan,
 )
 
-# Configure CORS Middleware
+# CORS: explicit origin list from env; bearer tokens are sent in headers so credentials are not needed.
+_cors_env = os.getenv("CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000")
+_cors_origins = [o.strip() for o in _cors_env.split(",") if o.strip()]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=_cors_origins,
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["Content-Disposition"],
 )
-
-
-@app.on_event("startup")
-async def on_startup():
-    """Create database tables on startup if they do not exist."""
-    async with async_engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
 
 
 @app.get("/health", tags=["System"])
@@ -43,8 +63,14 @@ def health_check():
 
 
 @app.get("/ready", tags=["System"])
-def ready_check():
-    return {"status": "ready", "database": "connected"}
+async def ready_check():
+    try:
+        async with async_engine.connect() as conn:
+            await conn.execute(text("SELECT 1"))
+        return {"status": "ready", "database": "connected"}
+    except Exception as exc:  # pragma: no cover - depends on infra
+        logger.error(f"Readiness check failed: {exc}")
+        return {"status": "degraded", "database": "unavailable"}
 
 
 # Include Domain API Routers
