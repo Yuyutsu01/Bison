@@ -1,24 +1,23 @@
-import type { Metadata } from 'next';
+import type { Metadata, Viewport } from 'next';
+import '@fontsource-variable/inter';
+import '@fontsource-variable/jetbrains-mono';
 import './globals.css';
-import Navbar from '../components/Navbar';
+import Shell from '../components/Shell';
 
 export const metadata: Metadata = {
-  title: 'Bison – Production Algorithmic Trading Platform (NSE / BSE)',
-  description: 'Event-driven, zero look-ahead bias quantitative strategy builder and backtesting engine for Indian market traders.',
+  title: 'Bison · Algorithmic Trading Platform for NSE / BSE',
+  description: 'Event-driven, zero look-ahead quantitative strategy builder and backtesting engine for Indian markets.',
 };
 
-export default function RootLayout({
-  children,
-}: {
-  children: React.ReactNode;
-}) {
+export const viewport: Viewport = {
+  themeColor: '#05070d',
+};
+
+export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en">
-      <body className="min-h-screen bg-[#090D16] text-gray-100 flex flex-col">
-        <Navbar />
-        <main className="flex-1 container mx-auto px-4 pt-8 pb-16">
-          {children}
-        </main>
+      <body className="min-h-screen font-sans">
+        <Shell>{children}</Shell>
       </body>
     </html>
   );

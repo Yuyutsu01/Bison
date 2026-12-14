@@ -1,23 +1,60 @@
-import axios from 'axios';
+import axios, { AxiosError } from 'axios';
 
-const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000/api/v1';
+export const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000/api/v1';
+export const TOKEN_KEY = 'bison_token';
 
 export const apiClient = axios.create({
   baseURL: API_BASE_URL,
-  headers: {
-    'Content-Type': 'application/json',
-  },
+  headers: { 'Content-Type': 'application/json' },
 });
 
 apiClient.interceptors.request.use((config) => {
   if (typeof window !== 'undefined') {
-    const token = localStorage.getItem('bison_token');
-    if (token) {
-      config.headers.Authorization = `Bearer ${token}`;
-    }
+    const token = localStorage.getItem(TOKEN_KEY);
+    if (token) config.headers.Authorization = `Bearer ${token}`;
   }
   return config;
 });
+
+apiClient.interceptors.response.use(
+  (res) => res,
+  (error: AxiosError) => {
+    if (error.response?.status === 401 && typeof window !== 'undefined') {
+      const hadToken = !!localStorage.getItem(TOKEN_KEY);
+      localStorage.removeItem(TOKEN_KEY);
+      window.dispatchEvent(new Event('bison:auth-changed'));
+      const path = window.location.pathname;
+      if (hadToken && !['/login', '/register', '/'].includes(path)) {
+        window.location.href = `/login?next=${encodeURIComponent(path + window.location.search)}`;
+      }
+    }
+    return Promise.reject(error);
+  }
+);
+
+/** Normalises FastAPI error payloads (string | {errors} | validation array) into readable messages. */
+export function apiErrors(err: unknown, fallback = 'Something went wrong.'): string[] {
+  const e = err as AxiosError<any>;
+  if (!e?.response) {
+    return [e?.message === 'Network Error' ? 'Cannot reach the Bison API. Is the backend running on port 8000?' : fallback];
+  }
+  const detail = e.response.data?.detail;
+  if (!detail) return [fallback];
+  if (typeof detail === 'string') return [detail];
+  if (Array.isArray(detail)) {
+    return detail.map((d: any) => {
+      const loc = Array.isArray(d.loc) ? d.loc.filter((x: any) => x !== 'body').join(' › ') : '';
+      return loc ? `${loc}: ${d.msg}` : d.msg || String(d);
+    });
+  }
+  if (Array.isArray(detail.errors)) return detail.errors.map(String);
+  if (detail.message) return [String(detail.message)];
+  return [fallback];
+}
+
+export const apiError = (err: unknown, fallback?: string) => apiErrors(err, fallback)[0];
+
+// ---------------------------------------------------------------- Types
 
 export interface Instrument {
   symbol: string;
@@ -28,42 +65,71 @@ export interface Instrument {
   timeframes: string[];
 }
 
+export interface Candle {
+  timestamp: string;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume?: number;
+}
+
+export type OperandType = 'price' | 'indicator' | 'constant';
+
+export interface Operand {
+  type: OperandType;
+  field?: string;
+  name?: string;
+  parameters?: Record<string, number | string>;
+  value?: number;
+}
+
+export interface Condition {
+  left: Operand;
+  operator: string;
+  right: Operand;
+}
+
+export interface RuleGroup {
+  operator: 'AND' | 'OR' | 'NOT';
+  conditions: Condition[];
+}
+
 export interface StrategyDSL {
   name: string;
-  description?: string;
+  description?: string | null;
   version?: number;
-  instrument: {
-    symbol: string;
-    exchange: string;
-    timeframe: string;
-  };
-  entry: {
-    operator: string;
-    conditions: any[];
-  };
-  exit: {
-    operator: string;
-    conditions: any[];
-  };
+  instrument: { symbol: string; exchange: string; timeframe: string };
+  entry: RuleGroup;
+  exit: RuleGroup;
   risk: {
-    stop_loss_percent?: number;
-    target_percent?: number;
-    trailing_stop_percent?: number;
-    max_holding_bars?: number;
+    stop_loss_percent?: number | null;
+    target_percent?: number | null;
+    trailing_stop_percent?: number | null;
+    max_holding_bars?: number | null;
     end_of_day_exit: boolean;
   };
-  position_sizing: {
-    type: string;
-    value: number;
-  };
+  position_sizing: { type: string; value: number };
 }
 
 export interface StrategySummary {
   id: string;
   name: string;
-  description?: string;
+  description?: string | null;
   current_version: number;
   created_at: string;
+  symbol?: string | null;
+  timeframe?: string | null;
+  entry_rule_count?: number;
+  exit_rule_count?: number;
+}
+
+export interface StrategyDetail {
+  id: string;
+  name: string;
+  description?: string | null;
+  current_version: number;
+  dsl: StrategyDSL;
 }
 
 export interface TradeDTO {
@@ -119,6 +185,36 @@ export interface RiskEventDTO {
   timestamp: string;
   trigger_price: number;
   reason: string;
+}
+
+export interface OrderDTO {
+  id: string;
+  signal_id: string;
+  instrument_id: string;
+  symbol: string;
+  side: string;
+  order_type: string;
+  quantity: number;
+  status: string;
+  execution_policy: string;
+  created_at: string;
+  eligible_at: string;
+  idempotency_key: string;
+  rejection_reason?: string;
+}
+
+export interface ExecutionDTO {
+  id: string;
+  order_id: string;
+  instrument_id: string;
+  symbol: string;
+  timestamp: string;
+  side: string;
+  quantity: number;
+  reference_price: number;
+  execution_price: number;
+  slippage: number;
+  status: string;
 }
 
 export interface EquityPointDTO {
@@ -182,12 +278,12 @@ export interface BacktestStatusDTO {
   error_message?: string;
 }
 
-export interface BacktestDetailDTO {
+export interface BacktestSummaryDTO {
   id: string;
   strategy_id: string;
   strategy_name: string;
   status: string;
-  progress?: number;
+  progress: number;
   run_identity?: string;
   engine_version?: string;
   error_code?: string;
@@ -200,34 +296,87 @@ export interface BacktestDetailDTO {
   profit_factor?: number;
   sharpe_ratio?: number;
   max_drawdown_percent?: number;
+  symbol?: string;
+  timeframe?: string;
+  slippage_type?: string;
+  slippage_value?: number;
+  cost_profile_version_id?: string;
+  total_transaction_costs?: number;
+  created_at: string;
+  started_at?: string;
+  completed_at?: string;
+}
+
+export interface BacktestDetailDTO extends BacktestSummaryDTO {
   equity_curve?: EquityPointDTO[];
   execution_metrics?: Record<string, any>;
   trades: TradeDTO[];
   portfolio?: PortfolioDTO;
-  positions?: PositionDTO[];
-  risk_events?: RiskEventDTO[];
-  costs?: TransactionCostBreakdownDTO[];
-  created_at: string;
 }
 
-export async function getCostProfiles(): Promise<CostProfileDTO[]> {
-  const response = await apiClient.get<CostProfileDTO[]>('/cost-profiles');
-  return response.data;
+export interface RunBacktestRequest {
+  strategy_id: string;
+  version?: number;
+  initial_capital: number;
+  slippage_type: 'ZERO' | 'FIXED_POINTS' | 'PERCENTAGE';
+  slippage_value: number;
+  cost_profile_version_id?: string | null;
 }
 
-export async function getBacktestCosts(backtestId: string): Promise<TransactionCostBreakdownDTO[]> {
-  const response = await apiClient.get<TransactionCostBreakdownDTO[]>(`/backtests/${backtestId}/costs`);
-  return response.data;
-}
+export const TERMINAL_STATUSES = ['COMPLETED', 'FAILED', 'CANCELLED'];
+export const isActiveStatus = (s: string) => ['QUEUED', 'RUNNING', 'CANCELLING', 'CREATED'].includes(s);
 
-export async function getBacktestStatus(backtestId: string): Promise<BacktestStatusDTO> {
-  const response = await apiClient.get<BacktestStatusDTO>(`/backtests/${backtestId}/status`);
-  return response.data;
-}
+// ---------------------------------------------------------------- Endpoints
 
-export async function cancelBacktest(backtestId: string): Promise<BacktestStatusDTO> {
-  const response = await apiClient.post<BacktestStatusDTO>(`/backtests/${backtestId}/cancel`);
-  return response.data;
-}
+export const api = {
+  instruments: () => apiClient.get<Instrument[]>('/instruments').then((r) => r.data),
+  candles: (symbol: string, timeframe = '5m', limit = 5000) =>
+    apiClient.get<Candle[]>(`/instruments/${symbol}/candles`, { params: { timeframe, limit } }).then((r) => r.data),
 
+  strategies: () => apiClient.get<StrategySummary[]>('/strategies').then((r) => r.data),
+  strategy: (id: string) => apiClient.get<StrategyDetail>(`/strategies/${id}`).then((r) => r.data),
+  createStrategy: (dsl: StrategyDSL) => apiClient.post<StrategySummary>('/strategies', dsl).then((r) => r.data),
+  newVersion: (id: string, dsl: StrategyDSL) =>
+    apiClient.post<StrategyDetail>(`/strategies/${id}/versions`, dsl).then((r) => r.data),
+  validateStrategy: (dsl: StrategyDSL) =>
+    apiClient.post<{ is_valid: boolean; errors: string[] }>('/strategies/validate', dsl).then((r) => r.data),
+  deleteStrategy: (id: string) => apiClient.delete(`/strategies/${id}`),
 
+  backtests: (params?: { status?: string; strategy_id?: string; limit?: number }) =>
+    apiClient.get<BacktestSummaryDTO[]>('/backtests', { params }).then((r) => r.data),
+  backtest: (id: string) => apiClient.get<BacktestDetailDTO>(`/backtests/${id}`).then((r) => r.data),
+  backtestStatus: (id: string) => apiClient.get<BacktestStatusDTO>(`/backtests/${id}/status`).then((r) => r.data),
+  runBacktest: (req: RunBacktestRequest) => apiClient.post<BacktestSummaryDTO>('/backtests', req).then((r) => r.data),
+  cancelBacktest: (id: string) => apiClient.post<BacktestStatusDTO>(`/backtests/${id}/cancel`).then((r) => r.data),
+  deleteBacktest: (id: string) => apiClient.delete(`/backtests/${id}`),
+  backtestCosts: (id: string) =>
+    apiClient.get<TransactionCostBreakdownDTO[]>(`/backtests/${id}/costs`).then((r) => r.data),
+  backtestOrders: (id: string) => apiClient.get<OrderDTO[]>(`/backtests/${id}/orders`).then((r) => r.data),
+  backtestExecutions: (id: string) =>
+    apiClient.get<ExecutionDTO[]>(`/backtests/${id}/executions`).then((r) => r.data),
+  backtestRiskEvents: (id: string) =>
+    apiClient.get<RiskEventDTO[]>(`/backtests/${id}/risk-events`).then((r) => r.data),
+  backtestPositions: (id: string) =>
+    apiClient.get<PositionDTO[]>(`/backtests/${id}/positions`).then((r) => r.data),
+
+  /** CSV export needs the bearer token, so it is fetched as a blob rather than opened in a new tab. */
+  downloadTradesCsv: async (id: string) => {
+    const res = await apiClient.get(`/backtests/${id}/export/csv`, { responseType: 'blob' });
+    const url = URL.createObjectURL(res.data);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `bison_trades_${id.slice(0, 8)}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  },
+
+  costProfiles: () => apiClient.get<CostProfileDTO[]>('/cost-profiles').then((r) => r.data),
+};
+
+// Back-compat named helpers
+export const getCostProfiles = api.costProfiles;
+export const getBacktestCosts = api.backtestCosts;
+export const getBacktestStatus = api.backtestStatus;
+export const cancelBacktest = api.cancelBacktest;

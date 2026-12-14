@@ -1,8 +1,15 @@
 'use client';
 
-import React from 'react';
+import { Suspense } from 'react';
 import VisualBuilder from '../../components/VisualBuilder';
+import { RequireAuth } from '../../lib/auth';
 
 export default function BuilderPage() {
-  return <VisualBuilder />;
+  return (
+    <RequireAuth>
+      <Suspense fallback={null}>
+        <VisualBuilder />
+      </Suspense>
+    </RequireAuth>
+  );
 }

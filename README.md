@@ -20,6 +20,8 @@
 7. **Portfolio & Risk Engine**: Execution-driven portfolio state machine, weighted average entry price accounting, realized/unrealized P&L tracking, position sizing engine (`FixedQuantity`, `FixedCapital`, `PercentCapital`), risk controls (`StopLoss`, `Target`, `TrailingStop`, `MaxHoldingBars`, `EODExit`, `MaxPositions`), intrabar conflict policy, gap execution rules, ORM persistence, and REST endpoints.
 8. **Indian Transaction Cost & Charges Engine**: Modular, versioned, effective-dated Indian transaction cost engine calculating Brokerage, STT, Exchange Turnover Fees, SEBI Fees, Stamp Duty, and 18% GST (on taxable base), integrated into Portfolio net cash accounting & P&L with full DB persistence, REST endpoints, and UI dashboard.
 9. **Backtest Orchestration & Job Execution Engine**: Production-grade asynchronous simulation orchestration, deterministic SHA-256 run identity hashing, lifecycle state machine (`CREATED` -> `QUEUED` -> `RUNNING` -> `COMPLETED`/`FAILED`/`CANCELLED`), live progress tracking, responsive cancellation tokens, retry policies for transient faults, atomic database persistence, and dashboard integration.
+10. **Strategy Exits, Sessions & Datasets**: Signal-driven exit rule groups, Bollinger Band (upper/middle/lower) and MACD (line/signal/histogram) operands, intraday square-off on the session's final bar, timeframe resampling (5m / 15m / 1h / 1d), per-instrument datasets for all 8 listed symbols, and timeframe-correct Sharpe annualisation.
+11. **Web Application**: Animated dark UI (Next.js 14 + Tailwind + Framer Motion) with a landing page, personal dashboard, visual strategy builder (templates, live validation, versioned saves), backtest library, results report (equity & drawdown, price chart with fill markers, per-trade P&L, cost breakdown, orders/fills/risk ledgers, trade inspector, authenticated CSV export) and a cost-profile explorer with a round-trip calculator.
 
 ---
 
@@ -59,7 +61,7 @@ cd Bison
 # 2. Setup environment variables
 cp .env.example .env
 
-# 3. Launch full stack (PostgreSQL, Redis, Backend, Worker, Web)
+# 3. Launch full stack (PostgreSQL, Redis, API with in-process job runner, Web)
 docker-compose up --build
 ```
 
@@ -69,11 +71,38 @@ Access services:
 
 ---
 
-## Local Development Commands
+## Local Development (without Docker)
 
 ```bash
-pytest apps/api/tests     # Run backend pytest suite (84 tests)
+# Backend (SQLite by default: no Postgres needed)
+cd apps/api
+pip install -r requirements.txt
+uvicorn app.main:app --reload --port 8000     # seeds default NSE cost profiles on startup
+
+# Frontend (in a second terminal)
+cd apps/web
+npm install
+npm run dev                                    # http://localhost:3000
 ```
+
+Set `NEXT_PUBLIC_API_URL` if the API is not on `http://localhost:8000/api/v1`, and `CORS_ORIGINS` on the API if the web app is served from another origin.
+
+### Tests
+
+```bash
+cd apps/api && python -m pytest tests/        # backend suite (91 tests)
+cd apps/web && npm test                       # frontend unit tests (vitest)
+```
+
+### Market data
+
+Backtests run on deterministic, NSE-session-aligned 5-minute fixtures in `data/fixtures/` (20 sessions, 75 bars/session) for every instrument exposed by `/api/v1/instruments`. Coarser timeframes are resampled on the fly. Regenerate them byte-for-byte with:
+
+```bash
+python data/generate_fixtures.py
+```
+
+The data is synthetic and exists to exercise the engine; it is not historical market data.
 
 ---
 
