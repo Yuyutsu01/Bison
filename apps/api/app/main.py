@@ -21,7 +21,9 @@ from app.domains.instruments.routes import router as instrument_router
 from app.domains.backtesting.routes import router as backtest_router
 from app.domains.costs.routes import router as cost_router
 from app.domains.costs.seed import seed_default_cost_profiles
-from app.domains.market_data.reference import seed_reference_instruments
+from app.domains.market_data.reference import (
+    OUTDATED_SCHEMA_MESSAGE, missing_instrument_columns, seed_reference_instruments,
+)
 
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
 logger = logging.getLogger("bison.api")
@@ -33,14 +35,28 @@ async def lifespan(_app: FastAPI):
     async with async_engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
         await ensure_timescale(conn)
-    async with AsyncSessionLocal() as db:
+    await seed_reference_data(AsyncSessionLocal, async_engine)
+    yield
+
+
+async def seed_reference_data(session_factory, engine) -> None:
+    """Seed cost profiles and reference instruments; explain an outdated instruments table."""
+    async with session_factory() as db:
         inserted = await seed_default_cost_profiles(db)
         if inserted:
             logger.info(f"Seeded {inserted} default cost profile(s).")
-        seeded = await seed_reference_instruments(db)
+        try:
+            seeded = await seed_reference_instruments(db)
+        except Exception as exc:
+            async with engine.connect() as conn:
+                missing = await missing_instrument_columns(conn)
+            if missing:
+                message = OUTDATED_SCHEMA_MESSAGE.format(missing=", ".join(missing))
+                logger.error(message)
+                raise RuntimeError(message) from exc
+            raise
         if seeded:
             logger.info(f"Seeded {seeded} reference instrument(s).")
-    yield
 
 
 app = FastAPI(

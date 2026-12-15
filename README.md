@@ -87,6 +87,20 @@ npm run dev                                    # http://localhost:3000
 
 Set `NEXT_PUBLIC_API_URL` if the API is not on `http://localhost:8000/api/v1`, and `CORS_ORIGINS` on the API if the web app is served from another origin.
 
+### Upgrading an existing database
+
+The market-data layer reshapes the `instruments` table. Startup `create_all` only creates missing tables and never alters existing ones, so a database created before this change fails at startup (the API logs an error naming this section).
+
+- **Authoritative schema path:** Alembic (`apps/api/migrations`) for Postgres and production. Startup `create_all` exists only to bootstrap fresh development databases.
+- **SQLite dev:** delete `apps/api/bison.db` and restart the API; it is recreated and reseeded.
+- **Postgres created by an older startup `create_all`** (no `alembic_version` table): from `apps/api`, with `DATABASE_URL` pointing at it, run
+
+  ```bash
+  alembic stamp 006_backtest_orchestration && alembic upgrade head
+  ```
+
+  A Postgres database already managed by Alembic only needs `alembic upgrade head`.
+
 ### Tests
 
 ```bash

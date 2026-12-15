@@ -1,7 +1,7 @@
 """Canonical reference instruments (indices + fixture equities) seeded at startup."""
 
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import inspect, select
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 
 from app.domains.market_data.repository import MarketDataRepository
 from app.domains.market_data.types import InstrumentRecord
@@ -45,3 +45,23 @@ async def seed_reference_instruments(session: AsyncSession) -> int:
     if missing:
         await MarketDataRepository(session).upsert_instruments(missing)
     return len(missing)
+
+
+OUTDATED_SCHEMA_MESSAGE = (
+    "The 'instruments' table has the pre-market-data shape (missing columns: {missing}). "
+    "Startup create_all does not alter existing tables. See README section "
+    "'Upgrading an existing database': delete apps/api/bison.db for SQLite dev, or run "
+    "`alembic stamp 006_backtest_orchestration && alembic upgrade head` on Postgres."
+)
+
+
+async def missing_instrument_columns(conn: AsyncConnection) -> list[str]:
+    """Columns of the current InstrumentModel absent from the database's instruments table."""
+    def _inspect(sync_conn) -> list[str]:
+        insp = inspect(sync_conn)
+        if not insp.has_table("instruments"):
+            return []
+        present = {c["name"] for c in insp.get_columns("instruments")}
+        return [c.name for c in InstrumentModel.__table__.columns if c.name not in present]
+
+    return await conn.run_sync(_inspect)
