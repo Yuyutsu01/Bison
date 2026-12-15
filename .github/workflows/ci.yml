@@ -43,6 +43,15 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r apps/api/requirements.txt
 
+      - name: Alembic migrations round-trip (Postgres)
+        env:
+          DATABASE_URL: ${{ env.TEST_DATABASE_URL }}
+        run: |
+          cd apps/api
+          alembic upgrade head
+          alembic downgrade base
+          alembic upgrade head
+
       - name: Run Backend Tests
         run: |
           cd apps/api

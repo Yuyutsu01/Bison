@@ -1,13 +1,47 @@
+import os
 from datetime import datetime
 
 import pandas as pd
 import pytest
+import pytest_asyncio
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.pool import NullPool
+
+from app.db.base import Base
+import app.db.models  # noqa: F401
 
 from app.domains.market_data.reference import REFERENCE_INSTRUMENTS, seed_reference_instruments
 from app.domains.market_data.repository import MarketDataRepository
 from app.domains.market_data.types import (
     InstrumentNotFoundError, InstrumentRecord, SeriesOwnershipError,
 )
+
+
+_PG_URL = os.getenv("TEST_DATABASE_URL")
+
+
+@pytest_asyncio.fixture(params=[
+    "sqlite",
+    pytest.param("postgres", marks=pytest.mark.skipif(not _PG_URL, reason="TEST_DATABASE_URL not set")),
+])
+async def session(request):
+    """Runs every repository test on SQLite and, when TEST_DATABASE_URL is set, on Postgres."""
+    if request.param == "sqlite":
+        engine = create_async_engine("sqlite+aiosqlite://")
+    else:
+        engine = create_async_engine(_PG_URL, poolclass=NullPool)
+    async with engine.begin() as conn:
+        if request.param == "postgres":
+            await conn.run_sync(Base.metadata.drop_all)  # clean slate (e.g. after migrations)
+        await conn.run_sync(Base.metadata.create_all)
+    try:
+        async with async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)() as s:
+            yield s
+    finally:
+        if request.param == "postgres":
+            async with engine.begin() as conn:
+                await conn.run_sync(Base.metadata.drop_all)
+        await engine.dispose()
 
 
 def frame(n=3, close0=100.0):
