@@ -59,16 +59,24 @@ def test_parse_fo_bhavcopy_contract_fields():
     assert ce.segment == "OPT"
     assert isinstance(ce.strike, float)
     assert ce.expiry == date(2026, 12, 29)
-    assert re.match(r"^NIFTY\d{2}[A-Z]{3}\d+CE$", ce.symbol)
-    assert ce.symbol == "NIFTY26DEC26600CE"
-    fut = next(r for r in recs if r.symbol == "NIFTY26DECFUT")
+    assert re.match(r"^NIFTY\d{2}[A-Z]{3}\d{2}\d+CE$", ce.symbol)
+    assert ce.symbol == "NIFTY29DEC2626600CE"
+    fut = next(r for r in recs if r.symbol == "NIFTY29DEC26FUT")
     assert fut.segment == "FUT" and fut.strike is None and fut.option_type is None
     frame = frames[ce.symbol]
     assert len(frame) == 1
     assert frame["oi"].notna().all()
     assert frame["timestamp"].iloc[0].isoformat() == "2026-12-14T00:00:00"
     assert {"open", "high", "low", "close", "volume"} <= set(frame.columns)
-    assert frames["NIFTY26DECFUT"]["close"].iloc[0] == pytest.approx(25932.80)
+    assert frames["NIFTY29DEC26FUT"]["close"].iloc[0] == pytest.approx(25932.80)
+
+
+def test_weekly_and_monthly_expiries_get_distinct_symbols():
+    recs, frames = parse_fo_bhavcopy(_read("BhavCopy_NSE_FO_sample.csv"), None)
+    symbols = [r.symbol for r in recs]
+    assert len(symbols) == len(set(symbols)) == len(frames)
+    same = [r for r in recs if r.underlying_symbol == "NIFTY" and r.option_type == "CE" and r.strike == 26600.0]
+    assert {r.symbol for r in same} == {"NIFTY22DEC2626600CE", "NIFTY29DEC2626600CE"}
 
 
 def test_parse_fo_bhavcopy_filters_underlyings():

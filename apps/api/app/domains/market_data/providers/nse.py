@@ -67,7 +67,7 @@ def parse_fo_bhavcopy(
             suffix = f"{strike:g}{option_type}"
         else:
             suffix = "FUT"
-        symbol = f"{underlying}{expiry:%y%b}{suffix}".upper()
+        symbol = f"{underlying}{expiry:%d%b%y}{suffix}".upper()
         records.append(
             InstrumentRecord(
                 symbol=symbol,
