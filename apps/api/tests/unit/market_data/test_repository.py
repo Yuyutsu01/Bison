@@ -211,3 +211,14 @@ async def test_search_segment_list_and_inactive_excluded(session):
     # expired contracts stay resolvable for backtests
     assert (await repo.resolve("RELIANCE24NOV26FUT")).is_active is False
 
+
+
+@pytest.mark.asyncio
+async def test_upsert_instruments_dedups_by_exchange_symbol(session):
+    repo = MarketDataRepository(session)
+    n = await repo.upsert_instruments([
+        InstrumentRecord("ABC", "NSE", "EQ", "First", lot_size=1),
+        InstrumentRecord("abc", "NSE", "EQ", "Second", lot_size=2),
+    ])
+    assert n == 1
+    assert (await repo.resolve("ABC")).name == "Second"

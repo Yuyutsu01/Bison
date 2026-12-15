@@ -56,6 +56,9 @@ class MarketDataRepository:
 
     # ---- instruments ---------------------------------------------------
     async def upsert_instruments(self, records: list[InstrumentRecord]) -> int:
+        # One row per (exchange, symbol), last wins: Postgres rejects a statement that
+        # upserts the same conflict key twice (CardinalityViolation).
+        records = list({(r.exchange, r.symbol.upper()): r for r in records}.values())
         if not records:
             return 0
         now = datetime.utcnow()
