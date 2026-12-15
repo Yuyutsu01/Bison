@@ -163,5 +163,5 @@ def test_default_registry_shape():
     reg = default_registry()
     assert isinstance(reg, ProviderRegistry)
     assert reg.instruments is not None and reg.fo_bhavcopy is not None
-    assert reg.candles == {}
+    assert set(reg.candles) == {"5m", "15m", "1h", "1d"}
     assert reg.calendar is not None and reg.corporate_actions is not None
