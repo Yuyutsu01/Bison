@@ -162,3 +162,12 @@ def test_unknown_symbol_fails_run_with_code(auth_user):
     assert run.status == "FAILED"
     assert run.error_code == "INSTRUMENT_NOT_FOUND"
     assert run.run_identity is None and run.dataset_id is None
+
+
+def test_raw_prices_on_pre_adjusted_series_fails_run(auth_user, strategy_id):
+    run_id = _queued_run(auth_user, strategy_id, initial_capital=100005.0, price_adjustment="raw")
+    run = _load(run_id)
+    assert run.status == "FAILED"
+    assert run.error_code == "RAW_PRICES_UNAVAILABLE"
+    assert "pre-adjusted" in run.error_message
+    assert run.run_identity is None and run.dataset_id is None

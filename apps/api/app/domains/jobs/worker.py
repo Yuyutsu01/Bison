@@ -36,7 +36,8 @@ from app.domains.market_data.service import load_series
 from app.domains.backtesting.configuration import BacktestConfiguration, RunIdentityCalculator, ENGINE_VERSION
 from app.domains.backtesting.orchestrator import BacktestOrchestrator
 from app.domains.backtesting.state_machine import (
-    BacktestStatus, BacktestStateMachine, JobCancelledError, StrategyNotFoundError
+    BacktestStatus, BacktestStateMachine, JobCancelledError, RawPricesUnavailableError,
+    StrategyNotFoundError
 )
 from app.domains.costs.models import CostProfileVersion, AssetClass, BrokerageModel
 from app.domains.costs.seed import DEFAULT_COST_PROFILE_VERSION_ID
@@ -162,6 +163,12 @@ async def execute_backtest_job(backtest_run_id: str) -> None:
                 db, dsl.instrument.symbol, config.timeframe, start, end,
                 adjust=config.price_adjustment == "adjusted"
             )
+            if config.price_adjustment == "raw" and series.is_adjusted:
+                raise RawPricesUnavailableError(
+                    f"Raw prices requested, but the {series.instrument_symbol} {series.timeframe} "
+                    f"series from '{series.source}' is pre-adjusted by its provider; raw prices "
+                    "are not available. Use price_adjustment='adjusted'."
+                )
             df = series.df
 
             # Stage-two identity: config plus the content hash of the exact frame used.

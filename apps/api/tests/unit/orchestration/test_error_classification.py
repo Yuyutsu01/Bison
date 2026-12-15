@@ -26,3 +26,9 @@ def test_generic_exception_retry_classification():
     """Uncaught runtime operational errors default to retryable."""
     generic_err = ConnectionResetError("Remote host closed connection")
     assert is_retryable_error(generic_err)
+
+
+def test_raw_prices_unavailable_not_retryable():
+    from app.domains.backtesting.state_machine import RawPricesUnavailableError
+    err = RawPricesUnavailableError("raw prices unavailable")
+    assert err.error_code == "RAW_PRICES_UNAVAILABLE" and not is_retryable_error(err)
