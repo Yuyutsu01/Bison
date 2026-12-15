@@ -120,3 +120,16 @@ async def test_holidays_and_corporate_actions(session):
     assert await repo.upsert_corporate_actions(acts) == 1
     got = await repo.corporate_actions(reliance.id)
     assert len(got) == 1 and got[0].price_factor == 0.5
+
+
+@pytest.mark.asyncio
+async def test_force_same_source_replaces_series(session):
+    inst = await nifty(session)
+    repo = MarketDataRepository(session)
+    await repo.upsert_candles(inst.id, "5m", frame(5), "yahoo", True)
+    new = frame(2, 300.0)
+    new["timestamp"] = pd.date_range("2026-02-02 09:15:00", periods=2, freq="5min")
+    assert await repo.upsert_candles(inst.id, "5m", new, "yahoo", True, force=True) == 2
+    out = await repo.read_candles(inst.id, "5m", None, None)
+    assert out["timestamp"].tolist() == new["timestamp"].tolist()
+    assert (await repo.series(inst.id, "5m")).row_count == 2

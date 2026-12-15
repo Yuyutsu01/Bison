@@ -156,7 +156,7 @@ class MarketDataRepository:
                 f"Series {instrument_id}/{timeframe} is owned by '{existing_series.source}'; "
                 f"refusing to ingest from '{source}' without force=True."
             )
-        if force and existing_series is not None and existing_series.source != source:
+        if force and existing_series is not None:
             await self.session.execute(delete(CandleModel).where(
                 CandleModel.instrument_id == instrument_id, CandleModel.timeframe == timeframe,
             ))
