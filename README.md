@@ -96,13 +96,41 @@ cd apps/web && npm test                       # frontend unit tests (vitest)
 
 ### Market data
 
-Backtests run on deterministic, NSE-session-aligned 5-minute fixtures in `data/fixtures/` (20 sessions, 75 bars/session) for every instrument exposed by `/api/v1/instruments`. Coarser timeframes are resampled on the fly. Regenerate them byte-for-byte with:
+Bison reads real NSE data from TimescaleDB (instruments, F&O contracts, candles, holidays, splits/bonuses) through swappable providers. Only free sources are used:
+
+| Source | Provides | Limits |
+|--------|----------|--------|
+| NSE archives / API | Instrument list, F&O bhavcopy (UDiFF format, July 2024 onward), holidays, corporate actions | Polite rate limiting; F&O backfill defaults to NIFTY, BANKNIFTY, FINNIFTY (`--include-stock-fo` adds stock F&O) |
+| Yahoo Finance (`yfinance`) | Equity and index candles (already split-adjusted) | 5m history reaches about 60 days at most (Yahoo often returns less) but grows with each daily run; 1d goes back years |
+
+Each (instrument, timeframe) series has one source. Ingesting from a different source is refused unless `--force` is passed, which replaces the whole series. A run fails only when there is no data in range or when more than `BISON_MAX_MISSING_PCT` of expected bars are missing; smaller gaps are reported as warnings in the backtest report.
+
+Configuration (environment):
+
+- `BISON_MARKET_DATA`: `db` or `fixtures`. Defaults to `fixtures` when `DATABASE_URL` starts with `sqlite`, otherwise `db`.
+- `BISON_MAX_MISSING_PCT`: maximum share of missing bars before a run fails (default `20`).
+- `BISON_INGEST_SYMBOLS`: comma-separated symbols for the daily job (default: the indices plus NIFTY 50 constituents).
+
+Ingestion commands (run from `apps/api`):
 
 ```bash
-python data/generate_fixtures.py
+python -m app.domains.market_data.ingest instruments
+python -m app.domains.market_data.ingest calendar
+python -m app.domains.market_data.ingest corporate-actions
+python -m app.domains.market_data.ingest candles --symbols NIFTY,RELIANCE --timeframes 5m,1d
+python -m app.domains.market_data.ingest fo-bhavcopy --from 2026-10-01 --to 2026-10-31
+python -m app.domains.market_data.ingest daily
 ```
 
-The data is synthetic and exists to exercise the engine; it is not historical market data.
+`make ingest-backfill` runs instruments, calendar and candles; `make ingest-daily` runs the daily job. With Docker, `docker-compose --profile ingest up -d` starts a container that runs the daily job every 24 hours. Without Docker, schedule it with cron:
+
+```cron
+30 18 * * 1-5 cd /path/apps/api && python -m app.domains.market_data.ingest daily
+```
+
+Local SQLite development (no Docker) runs in fixture mode: backtests use the deterministic, NSE-session-aligned 5-minute CSVs in `data/fixtures/` (synthetic, for exercising the engine only). Regenerate them with `python data/generate_fixtures.py`. In fixture mode an unknown symbol or an out-of-range date still raises an error; there is no silent fallback.
+
+In the web app, the strategy builder searches instruments by symbol or name, and the run-backtest dialog prefills the date range from stored coverage. The report shows the range, data source, adjusted/raw status and any missing bars. Equity series are pre-adjusted, so there is no adjusted/raw toggle yet.
 
 ---
 
