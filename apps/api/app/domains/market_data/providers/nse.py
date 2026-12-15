@@ -3,19 +3,23 @@
 from __future__ import annotations
 
 import io
+import re
 import zipfile
 from dataclasses import replace
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import Optional
 
 import pandas as pd
 
+from app.domains.market_data.adjustment import price_factor
 from app.domains.market_data.providers.nse_http import (
+    CORP_ACTIONS_API,
     EQUITY_LIST,
     FO_BHAVCOPY,
+    HOLIDAYS_API,
     NseHttpClient,
 )
-from app.domains.market_data.types import InstrumentRecord
+from app.domains.market_data.types import CorporateAction, Holiday, InstrumentRecord
 
 _KIND = {"IDF": "FUT", "STF": "FUT", "IDO": "OPT", "STO": "OPT"}
 
@@ -146,3 +150,73 @@ class NseInstrumentProvider:
                 lots = underlying_lot_sizes(day[0])
                 break
         return [replace(e, lot_size=lots[e.symbol]) if e.symbol in lots else e for e in equities]
+
+
+_SPLIT_RE = re.compile(r"From\s*R[se]\.?\s*(\d+(?:\.\d+)?).*?To\s*R[se]\.?\s*(\d+(?:\.\d+)?)", re.I)
+_BONUS_RE = re.compile(r"Bonus\s*(\d+)\s*:\s*(\d+)", re.I)
+
+
+def _nse_date(text: str) -> date:
+    return datetime.strptime(text.strip(), "%d-%b-%Y").date()
+
+
+def parse_holidays(payload: dict, year: int) -> list[Holiday]:
+    """Cash-market (CM) trading holidays of `year`."""
+    out = []
+    for item in payload.get("CM", []):
+        d = _nse_date(item["tradingDate"])
+        if d.year == year:
+            out.append(Holiday("NSE", d, item.get("description", "")))
+    return out
+
+
+def parse_purpose(purpose: str) -> tuple[str, float, float] | None:
+    lowered = purpose.lower()
+    if "split" in lowered or "sub-division" in lowered:
+        m = _SPLIT_RE.search(purpose)
+        if m:
+            return "SPLIT", float(m.group(1)), float(m.group(2))
+    m = _BONUS_RE.search(purpose)
+    if m:
+        return "BONUS", float(m.group(1)), float(m.group(2))
+    return None
+
+
+def parse_corporate_actions(payload: list[dict]) -> list[CorporateAction]:
+    out = []
+    for item in payload:
+        subject = item.get("subject") or ""
+        parsed = parse_purpose(subject)
+        if parsed is None:
+            continue
+        try:
+            ex_date = _nse_date(item["exDate"])
+        except (KeyError, ValueError):
+            continue  # no usable ex-date (e.g. "-")
+        kind, a, b = parsed
+        out.append(CorporateAction(
+            symbol=item["symbol"], ex_date=ex_date, action_type=kind,
+            ratio_from=a, ratio_to=b, price_factor=price_factor(kind, a, b), raw_purpose=subject,
+        ))
+    return out
+
+
+class NseCalendarProvider:
+    def __init__(self, http: NseHttpClient):
+        self._http = http
+
+    def fetch_holidays(self, year: int) -> list[Holiday]:
+        return parse_holidays(self._http.get_api_json(HOLIDAYS_API, {"type": "trading"}), year)
+
+
+class NseCorporateActionProvider:
+    def __init__(self, http: NseHttpClient):
+        self._http = http
+
+    def fetch_actions(self, start: date, end: date) -> list[CorporateAction]:
+        payload = self._http.get_api_json(CORP_ACTIONS_API, {
+            "index": "equities",
+            "from_date": start.strftime("%d-%m-%Y"),
+            "to_date": end.strftime("%d-%m-%Y"),
+        })
+        return parse_corporate_actions(payload)

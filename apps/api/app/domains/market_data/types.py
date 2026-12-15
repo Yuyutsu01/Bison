@@ -74,7 +74,7 @@ class CandleProvider(Protocol):
 
 @runtime_checkable
 class CalendarProvider(Protocol):
-    def fetch_holidays(self, year: int) -> list[date]: ...
+    def fetch_holidays(self, year: int) -> list[Holiday]: ...
 
 
 @runtime_checkable

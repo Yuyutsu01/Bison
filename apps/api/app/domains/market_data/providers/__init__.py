@@ -5,7 +5,12 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Optional
 
-from app.domains.market_data.providers.nse import NseFoBhavcopyProvider, NseInstrumentProvider
+from app.domains.market_data.providers.nse import (
+    NseCalendarProvider,
+    NseCorporateActionProvider,
+    NseFoBhavcopyProvider,
+    NseInstrumentProvider,
+)
 from app.domains.market_data.providers.nse_http import NseHttpClient
 from app.domains.market_data.types import CalendarProvider, CandleProvider, CorporateActionProvider
 
@@ -24,4 +29,6 @@ def default_registry() -> ProviderRegistry:
     return ProviderRegistry(
         instruments=NseInstrumentProvider(http),
         fo_bhavcopy=NseFoBhavcopyProvider(http),
+        calendar=NseCalendarProvider(http),
+        corporate_actions=NseCorporateActionProvider(http),
     )
