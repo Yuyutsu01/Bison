@@ -1,4 +1,5 @@
 import axios, { AxiosError } from 'axios';
+import { instrumentQuery } from './instrumentSearch';
 
 export const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000/api/v1';
 export const TOKEN_KEY = 'bison_token';
@@ -63,6 +64,29 @@ export interface Instrument {
   lot_size: number;
   tick_size: number;
   timeframes: string[];
+  segment?: string;
+  expiry?: string | null;
+  strike?: number | null;
+  option_type?: string | null;
+}
+
+export interface Coverage {
+  timeframe: string;
+  source: string;
+  is_adjusted: boolean;
+  first_ts: string;
+  last_ts: string;
+  row_count: number;
+}
+
+export interface DataProvenanceDTO {
+  data_source: string;
+  is_adjusted: boolean;
+  adjustment_applied: boolean;
+  range_start: string;
+  range_end: string;
+  missing_candles: number;
+  expected_bars: number;
 }
 
 export interface Candle {
@@ -312,6 +336,7 @@ export interface BacktestDetailDTO extends BacktestSummaryDTO {
   execution_metrics?: Record<string, any>;
   trades: TradeDTO[];
   portfolio?: PortfolioDTO;
+  data?: DataProvenanceDTO | null;
 }
 
 export interface RunBacktestRequest {
@@ -321,6 +346,9 @@ export interface RunBacktestRequest {
   slippage_type: 'ZERO' | 'FIXED_POINTS' | 'PERCENTAGE';
   slippage_value: number;
   cost_profile_version_id?: string | null;
+  start_date?: string;
+  end_date?: string;
+  price_adjustment?: 'adjusted' | 'raw';
 }
 
 export const TERMINAL_STATUSES = ['COMPLETED', 'FAILED', 'CANCELLED'];
@@ -329,7 +357,13 @@ export const isActiveStatus = (s: string) => ['QUEUED', 'RUNNING', 'CANCELLING',
 // ---------------------------------------------------------------- Endpoints
 
 export const api = {
-  instruments: () => apiClient.get<Instrument[]>('/instruments').then((r) => r.data),
+  /** `segment` may be a list (sent comma-separated, e.g. "EQ,INDEX"). */
+  instruments: (params?: { q?: string; segment?: string | readonly string[]; limit?: number }) =>
+    apiClient
+      .get<Instrument[]>('/instruments', { params: params ? instrumentQuery(params) : undefined })
+      .then((r) => r.data),
+  coverage: (symbol: string) =>
+    apiClient.get<Coverage[]>(`/instruments/${encodeURIComponent(symbol)}/coverage`).then((r) => r.data),
   candles: (symbol: string, timeframe = '5m', limit = 5000) =>
     apiClient.get<Candle[]>(`/instruments/${symbol}/candles`, { params: { timeframe, limit } }).then((r) => r.data),
 

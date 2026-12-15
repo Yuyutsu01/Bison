@@ -1,3 +1,4 @@
+import asyncio
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
@@ -8,6 +9,19 @@ from app.db.base import Base
 engine = create_engine("sqlite:///./bison.db")
 Base.metadata.drop_all(bind=engine)
 Base.metadata.create_all(bind=engine)
+
+
+async def _seed_reference():
+    from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+    from app.domains.market_data.reference import seed_reference_instruments
+    async_engine = create_async_engine("sqlite+aiosqlite:///./bison.db")
+    async with AsyncSession(async_engine) as session:
+        await seed_reference_instruments(session)
+    await async_engine.dispose()
+
+
+# The module-level client does not run the app lifespan, so seed instruments explicitly.
+asyncio.run(_seed_reference())
 
 client = TestClient(app)
 

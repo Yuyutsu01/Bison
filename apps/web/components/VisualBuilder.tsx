@@ -13,6 +13,7 @@ import {
 import { cn, inr } from '../lib/format';
 import { Button, Card, Field, PageTransition, SectionTitle, Skeleton, Toggle, useToast } from './ui';
 import RunBacktestModal from './RunBacktestModal';
+import { builderSearchParams } from '../lib/instrumentSearch';
 
 type Group = 'entry' | 'exit';
 
@@ -34,10 +35,16 @@ export default function VisualBuilder() {
   const [runOpen, setRunOpen] = useState(false);
   const [dirty, setDirty] = useState(false);
 
-  // Load instruments + existing strategy
+  const [query, setQuery] = useState('');
+
+  // Instrument search: debounced, EQ/INDEX only; empty box shows the default instruments.
   useEffect(() => {
-    api.instruments().then(setInstruments).catch(() => {});
-  }, []);
+    const q = query.trim();
+    const handle = setTimeout(() => {
+      api.instruments(builderSearchParams(q)).then(setInstruments).catch(() => {});
+    }, q ? 250 : 0);
+    return () => clearTimeout(handle);
+  }, [query]);
 
   useEffect(() => {
     if (!editId) return;
@@ -222,8 +229,16 @@ export default function VisualBuilder() {
           {/* Instrument */}
           <Card className="p-6">
             <SectionTitle icon={<Sparkles className="h-4 w-4" />} title="Market" subtitle="Instrument & bar interval" />
+            <input
+              type="search"
+              className="input mb-2"
+              placeholder="Search symbol or name…"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              aria-label="Search instruments"
+            />
             <div className="grid grid-cols-2 gap-2">
-              {(instruments.length ? instruments : [{ symbol: 'NIFTY', name: 'NIFTY 50' } as Instrument]).map((inst) => {
+              {(instruments.length || query.trim() ? instruments : [{ symbol: 'NIFTY', name: 'NIFTY 50' } as Instrument]).map((inst) => {
                 const active = inst.symbol === dsl.instrument.symbol;
                 return (
                   <button
@@ -237,6 +252,9 @@ export default function VisualBuilder() {
                   </button>
                 );
               })}
+              {query.trim() && instruments.length === 0 && (
+                <div className="col-span-2 py-2 text-center text-xs text-slate-500">No instruments match.</div>
+              )}
             </div>
             <div className="mt-4">
               <span className="label">Timeframe</span>

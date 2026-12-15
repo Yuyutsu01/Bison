@@ -104,6 +104,12 @@ class DatasetInvalidError(BacktestDomainError):
     is_retryable = False
 
 
+class RawPricesUnavailableError(BacktestDomainError):
+    """Raw (unadjusted) prices were requested but the stored series is pre-adjusted."""
+    error_code = "RAW_PRICES_UNAVAILABLE"
+    is_retryable = False
+
+
 class InstrumentMismatchError(BacktestDomainError):
     error_code = "INSTRUMENT_MISMATCH"
     is_retryable = False

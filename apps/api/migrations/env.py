@@ -1,4 +1,5 @@
 import asyncio
+import os
 from logging.config import fileConfig
 from sqlalchemy import pool
 from sqlalchemy.engine import Connection
@@ -14,6 +15,13 @@ if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
 target_metadata = Base.metadata
+
+# DATABASE_URL from the environment overrides alembic.ini (same variable the API reads).
+_env_url = os.getenv("DATABASE_URL", "").strip()
+if _env_url:
+    if _env_url.startswith("postgresql://"):
+        _env_url = _env_url.replace("postgresql://", "postgresql+asyncpg://", 1)
+    config.set_main_option("sqlalchemy.url", _env_url.replace("%", "%%"))
 
 
 def run_migrations_offline() -> None:

@@ -2,7 +2,7 @@ version: '3.8'
 
 services:
   db:
-    image: postgres:15-alpine
+    image: timescale/timescaledb:latest-pg15
     container_name: bison_postgres
     restart: always
     environment:
@@ -52,6 +52,27 @@ services:
       db:
         condition: service_healthy
       redis:
+        condition: service_healthy
+
+  ingest:
+    build:
+      context: ./apps/api
+      dockerfile: Dockerfile
+    container_name: bison_ingest
+    restart: unless-stopped
+    profiles: ["ingest"]
+    # Run the daily job at 18:30 Asia/Kolkata (after NSE publishes end-of-day files),
+    # independent of the container's timezone; a failed run does not stop the loop.
+    command: >-
+      sh -c "while true; do
+      python -m app.domains.market_data.ingest wait-until 18:30;
+      python -m app.domains.market_data.ingest daily;
+      done"
+    environment:
+      - DATABASE_URL=postgresql+asyncpg://bison_user:bison_password@db:5432/bison_db
+      - BISON_MARKET_DATA=db
+    depends_on:
+      db:
         condition: service_healthy
 
   web:

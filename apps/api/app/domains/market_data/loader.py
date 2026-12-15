@@ -24,7 +24,6 @@ DATASET_FILES: Dict[str, str] = {
     "HDFCBANK": "hdfcbank_5m.csv",
     "ICICIBANK": "icicibank_5m.csv",
 }
-DEFAULT_DATASET_FILE = "equity_5m.csv"
 
 # Pandas resample rules for supported strategy timeframes (source data is 5-minute bars).
 TIMEFRAME_RULES: Dict[str, Optional[str]] = {
@@ -55,7 +54,9 @@ def _candidate_data_dirs() -> List[Path]:
 
 def resolve_dataset_path(symbol: str) -> str:
     """Locates the OHLCV fixture for a symbol, independent of the process working directory."""
-    file_name = DATASET_FILES.get(symbol.upper(), DEFAULT_DATASET_FILE)
+    file_name = DATASET_FILES.get(symbol.upper())
+    if file_name is None:
+        raise DatasetNotFoundError(f"No fixture dataset is registered for symbol '{symbol}'.")
     for d in _candidate_data_dirs():
         candidate = d / file_name
         if candidate.is_file():
@@ -103,6 +104,8 @@ class DataQualityReport:
     invalid_ohlc: int
     status: str  # "PASSED", "WARNING", "FAILED"
     issues: List[str]
+    expected_bars: int = 0
+    missing_pct: float = 0.0
 
 
 class MarketDataLoader:

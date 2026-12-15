@@ -272,6 +272,13 @@ function ResultsView({ data }: { data: BacktestDetailDTO }) {
               <div className="flex flex-wrap items-center gap-2">
                 {data.symbol && <Pill>{data.symbol}</Pill>}
                 {data.timeframe && <Pill>{data.timeframe}</Pill>}
+                {data.data && (
+                  <>
+                    <Pill>{data.data.range_start} → {data.data.range_end}</Pill>
+                    <Pill>{data.data.data_source} · {data.data.is_adjusted || data.data.adjustment_applied ? 'adjusted' : 'raw'}</Pill>
+                    {data.data.missing_candles > 0 && <Pill>{data.data.missing_candles} missing bars</Pill>}
+                  </>
+                )}
                 <Pill>slippage {data.slippage_type === 'PERCENTAGE' ? `${((data.slippage_value ?? 0) * 100).toFixed(2)}%` : data.slippage_type === 'FIXED_POINTS' ? `${data.slippage_value} pts` : 'none'}</Pill>
                 {data.run_identity && (
                   <button

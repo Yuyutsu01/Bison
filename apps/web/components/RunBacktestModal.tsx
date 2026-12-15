@@ -4,6 +4,7 @@ import React, { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { Play, Rocket } from 'lucide-react';
 import { api, apiError, CostProfileDTO } from '../lib/api';
+import { defaultRange } from '../lib/dateRange';
 import { inr } from '../lib/format';
 import { Button, Field, Modal, useToast } from './ui';
 
@@ -29,6 +30,31 @@ export default function RunBacktestModal({
   const [costVersion, setCostVersion] = useState<string>('DEFAULT_EQUITY_INTRADAY_V1');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
+  const [range, setRange] = useState<{ start: string; end: string } | null>(null);
+  const [startDate, setStartDate] = useState('');
+  const [endDate, setEndDate] = useState('');
+  const [coverageState, setCoverageState] = useState<'loading' | 'ready' | 'none'>('loading');
+
+  useEffect(() => {
+    if (!open || !strategyId) return;
+    let cancelled = false;
+    setCoverageState('loading');
+    setRange(null);
+    api
+      .strategy(strategyId)
+      .then((s) => api.coverage(s.dsl.instrument.symbol).then((cov) => defaultRange(cov, s.dsl.instrument.timeframe)))
+      .catch(() => null)
+      .then((r) => {
+        if (cancelled) return;
+        setRange(r);
+        setStartDate(r?.start ?? '');
+        setEndDate(r?.end ?? '');
+        setCoverageState(r ? 'ready' : 'none');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, strategyId]);
 
   useEffect(() => {
     if (!open) return;
@@ -49,6 +75,8 @@ export default function RunBacktestModal({
         // UI collects percentage slippage in %, the API expects a fraction.
         slippage_value: slipType === 'PERCENTAGE' ? slipValue / 100 : slipType === 'ZERO' ? 0 : slipValue,
         cost_profile_version_id: costVersion || null,
+        start_date: startDate || undefined,
+        end_date: endDate || undefined,
       });
       toast('success', 'Backtest queued', `${strategyName || 'Strategy'} is running on the simulation engine.`);
       onClose();
@@ -65,6 +93,20 @@ export default function RunBacktestModal({
         <Field label="Initial capital (₹)" hint={inr(capital, { compact: true })}>
           <input type="number" min={1000} step={10000} className="input tabular" value={capital} onChange={(e) => setCapital(Number(e.target.value))} />
         </Field>
+
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="Start date">
+            <input type="date" className="input tabular" value={startDate} min={range?.start} max={endDate || range?.end} disabled={coverageState !== 'ready'} onChange={(e) => setStartDate(e.target.value)} />
+          </Field>
+          <Field label="End date">
+            <input type="date" className="input tabular" value={endDate} min={startDate || range?.start} max={range?.end} disabled={coverageState !== 'ready'} onChange={(e) => setEndDate(e.target.value)} />
+          </Field>
+        </div>
+        {coverageState === 'none' && (
+          <div className="rounded-xl border border-amber-400/25 bg-amber-500/10 px-4 py-3 text-sm text-amber-200">
+            No data for this timeframe yet — run the data download
+          </div>
+        )}
 
         <div className="grid grid-cols-2 gap-3">
           <Field label="Slippage model">
@@ -105,7 +147,7 @@ export default function RunBacktestModal({
 
         <div className="flex items-center justify-between gap-3 border-t border-white/[0.06] pt-5">
           <p className="text-xs text-slate-500">Orders fill at the next bar&apos;s open: no look-ahead.</p>
-          <Button onClick={submit} loading={submitting} icon={<Rocket className="h-4 w-4" />} disabled={!strategyId || capital <= 0}>
+          <Button onClick={submit} loading={submitting} icon={<Rocket className="h-4 w-4" />} disabled={!strategyId || capital <= 0 || coverageState !== 'ready' || !startDate || !endDate || startDate > endDate}>
             Run simulation
           </Button>
         </div>

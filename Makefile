@@ -1,4 +1,4 @@
-.PHONY: setup dev test test-backend test-frontend lint format clean docker-up docker-down
+.PHONY: setup dev test test-backend test-frontend lint format clean docker-up docker-down ingest-daily ingest-backfill
 
 setup:
 	@echo "Setting up development environment..."
@@ -42,3 +42,11 @@ docker-up:
 
 docker-down:
 	docker-compose down -v
+
+ingest-daily:
+	cd apps/api && python -m app.domains.market_data.ingest daily
+
+ingest-backfill:
+	cd apps/api && python -m app.domains.market_data.ingest instruments
+	cd apps/api && python -m app.domains.market_data.ingest calendar
+	cd apps/api && python -m app.domains.market_data.ingest candles
