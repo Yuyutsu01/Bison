@@ -21,6 +21,7 @@ from app.domains.instruments.routes import router as instrument_router
 from app.domains.backtesting.routes import router as backtest_router
 from app.domains.costs.routes import router as cost_router
 from app.domains.costs.seed import seed_default_cost_profiles
+from app.domains.market_data.reference import seed_reference_instruments
 
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
 logger = logging.getLogger("bison.api")
@@ -36,6 +37,9 @@ async def lifespan(_app: FastAPI):
         inserted = await seed_default_cost_profiles(db)
         if inserted:
             logger.info(f"Seeded {inserted} default cost profile(s).")
+        seeded = await seed_reference_instruments(db)
+        if seeded:
+            logger.info(f"Seeded {seeded} reference instrument(s).")
     yield
 
 
