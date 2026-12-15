@@ -2,14 +2,14 @@
 Create orders and executions tables for Iteration 5.
 
 Revision ID: 003_orders_executions
-Revises: 002_fixtures
+Revises: 001_baseline
 Create Date: 2026-09-05
 """
 from alembic import op
 import sqlalchemy as sa
 
 revision = '003_orders_executions'
-down_revision = '002_fixtures'
+down_revision = '001_baseline'
 branch_labels = None
 depends_on = None
 

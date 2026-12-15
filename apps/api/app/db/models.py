@@ -8,7 +8,10 @@ Portfolio Snapshots, Risk Events, Cost Profiles, Cost Profile Versions, and Tran
 
 import uuid
 from datetime import datetime
-from sqlalchemy import Column, String, Integer, Float, Boolean, DateTime, ForeignKey, JSON, Text
+from sqlalchemy import (
+    Column, String, Integer, Float, Boolean, DateTime, Date, ForeignKey, JSON, Text,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import relationship
 from app.db.base import Base
 
@@ -61,14 +64,103 @@ class StrategyVersionModel(Base):
 
 class InstrumentModel(Base):
     __tablename__ = "instruments"
+    __table_args__ = (
+        UniqueConstraint("exchange", "symbol", "expiry", "strike", "option_type", name="uq_instrument_contract"),
+    )
 
     id = Column(String(36), primary_key=True, default=generate_uuid)
-    symbol = Column(String(50), unique=True, index=True, nullable=False)
+    symbol = Column(String(50), index=True, nullable=False)
+    exchange = Column(String(20), default="NSE", nullable=False)
+    segment = Column(String(20), default="EQ", nullable=False)  # EQ | INDEX | FUT | OPT
     name = Column(String(255), nullable=False)
-    exchange = Column(String(20), default="NSE")
-    asset_type = Column(String(50), default="EQUITY")
+    isin = Column(String(20), nullable=True)
+    underlying_symbol = Column(String(50), nullable=True, index=True)
+    expiry = Column(Date, nullable=True)
+    strike = Column(Float, nullable=True)
+    option_type = Column(String(2), nullable=True)  # CE | PE
     lot_size = Column(Integer, default=1)
     tick_size = Column(Float, default=0.05)
+    is_active = Column(Boolean, default=True, nullable=False)
+    provider_tokens = Column(JSON, nullable=True)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class InstrumentAliasModel(Base):
+    __tablename__ = "instrument_aliases"
+
+    alias = Column(String(100), primary_key=True)  # stored upper-case
+    instrument_id = Column(String(36), ForeignKey("instruments.id", ondelete="CASCADE"), nullable=False, index=True)
+
+
+class CandleModel(Base):
+    """OHLCV bar. `ts` is naive IST wall clock of the bar open time."""
+    __tablename__ = "candles"
+
+    instrument_id = Column(String(36), ForeignKey("instruments.id", ondelete="CASCADE"), primary_key=True)
+    timeframe = Column(String(10), primary_key=True)
+    ts = Column(DateTime, primary_key=True)
+    open = Column(Float, nullable=False)
+    high = Column(Float, nullable=False)
+    low = Column(Float, nullable=False)
+    close = Column(Float, nullable=False)
+    volume = Column(Float, nullable=False, default=0.0)
+    oi = Column(Float, nullable=True)
+    source = Column(String(30), nullable=False)
+    ingested_at = Column(DateTime, default=datetime.utcnow)
+
+
+class CandleSeriesModel(Base):
+    """One row per (instrument, timeframe): which source owns the series and its extent."""
+    __tablename__ = "candle_series"
+
+    instrument_id = Column(String(36), ForeignKey("instruments.id", ondelete="CASCADE"), primary_key=True)
+    timeframe = Column(String(10), primary_key=True)
+    source = Column(String(30), nullable=False)
+    is_adjusted = Column(Boolean, default=False, nullable=False)
+    first_ts = Column(DateTime, nullable=True)
+    last_ts = Column(DateTime, nullable=True)
+    row_count = Column(Integer, default=0)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class TradingHolidayModel(Base):
+    __tablename__ = "trading_holidays"
+
+    exchange = Column(String(20), primary_key=True)
+    date = Column(Date, primary_key=True)
+    description = Column(String(255), nullable=True)
+
+
+class CorporateActionModel(Base):
+    __tablename__ = "corporate_actions"
+    __table_args__ = (
+        UniqueConstraint("instrument_id", "ex_date", "action_type", name="uq_corporate_action"),
+    )
+
+    id = Column(String(36), primary_key=True, default=generate_uuid)
+    instrument_id = Column(String(36), ForeignKey("instruments.id", ondelete="CASCADE"), nullable=False, index=True)
+    ex_date = Column(Date, nullable=False)
+    action_type = Column(String(10), nullable=False)  # SPLIT | BONUS
+    ratio_from = Column(Float, nullable=False)
+    ratio_to = Column(Float, nullable=False)
+    price_factor = Column(Float, nullable=False)
+    raw_purpose = Column(Text, nullable=True)
+
+
+class IngestionRunModel(Base):
+    __tablename__ = "ingestion_runs"
+
+    id = Column(String(36), primary_key=True, default=generate_uuid)
+    provider = Column(String(30), nullable=False)
+    data_type = Column(String(30), nullable=False)
+    symbols = Column(JSON, nullable=True)
+    range_start = Column(DateTime, nullable=True)
+    range_end = Column(DateTime, nullable=True)
+    rows_written = Column(Integer, default=0)
+    status = Column(String(20), default="RUNNING", nullable=False)  # RUNNING | COMPLETED | FAILED
+    error_message = Column(Text, nullable=True)
+    started_at = Column(DateTime, default=datetime.utcnow)
+    finished_at = Column(DateTime, nullable=True)
 
 
 class DatasetModel(Base):
@@ -78,8 +170,14 @@ class DatasetModel(Base):
     name = Column(String(255), nullable=False)
     symbol = Column(String(50), nullable=False)
     timeframe = Column(String(20), nullable=False)
-    file_path = Column(String(512), nullable=False)
+    file_path = Column(String(512), nullable=True)
     row_count = Column(Integer, default=0)
+    instrument_id = Column(String(36), ForeignKey("instruments.id"), nullable=True)
+    source = Column(String(30), nullable=True)
+    is_adjusted = Column(Boolean, nullable=True)
+    range_start = Column(DateTime, nullable=True)
+    range_end = Column(DateTime, nullable=True)
+    content_hash = Column(String(64), nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
 
 
@@ -94,6 +192,7 @@ class BacktestRunModel(Base):
     status = Column(String(50), default="CREATED", index=True)  # CREATED, QUEUED, RUNNING, CANCELLING, CANCELLED, COMPLETED, FAILED
     configuration_json = Column(JSON, nullable=True)
     run_identity = Column(String(64), nullable=True, index=True)
+    config_identity = Column(String(64), nullable=True, index=True)
     engine_version = Column(String(50), default="bison-backtest-engine-v0.8.0")
     progress = Column(Float, default=0.0)
     processed_bars = Column(Integer, default=0)

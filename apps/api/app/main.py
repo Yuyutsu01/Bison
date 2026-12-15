@@ -13,6 +13,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
 
 from app.db.base import Base
+from app.db.timescale import ensure_timescale
 from app.db.session import async_engine, AsyncSessionLocal
 from app.domains.auth.routes import router as auth_router
 from app.domains.strategies.routes import router as strategy_router
@@ -30,6 +31,7 @@ async def lifespan(_app: FastAPI):
     """Creates tables (if missing) and seeds reference data before serving requests."""
     async with async_engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        await ensure_timescale(conn)
     async with AsyncSessionLocal() as db:
         inserted = await seed_default_cost_profiles(db)
         if inserted:
