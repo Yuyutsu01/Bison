@@ -9,7 +9,7 @@ from typing import Optional
 import pandas as pd
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.domains.market_data.adjustment import apply_adjustments
+from app.domains.market_data.adjustment import IST_OFFSET, adjust_prices
 from app.domains.market_data.calendar import count_missing
 from app.domains.market_data.config import market_data_mode, max_missing_pct
 from app.domains.market_data.hashing import content_hash
@@ -73,16 +73,21 @@ async def load_series(
         if series is None:
             raise DatasetNotFoundError(f"No {timeframe} data for {inst.symbol}; run ingest.")
         available_start, available_end = series.first_ts, series.last_ts
-        df = await repo.read_candles(inst.id, timeframe, start, end)
+        df = await repo.read_candles(inst.id, timeframe, start, end, include_ingested_at=True)
         if df.empty:
             raise _no_data(inst.symbol, timeframe, available_start, available_end)
         symbol_out, instrument_id = inst.symbol, inst.id
         source, is_adjusted = series.source, series.is_adjusted
         adjustment_applied = False
-        if adjust and not is_adjusted and inst.segment == "EQ":
+        if adjust and inst.segment == "EQ":
             actions = [(a.ex_date, a.price_factor) for a in await repo.corporate_actions(inst.id)]
-            df = apply_adjustments(df, actions)
-            adjustment_applied = True
+            if actions:
+                # Pre-adjusted providers (Yahoo) adjust at fetch time, so a stored bar
+                # still needs an action only if it was fetched before that ex-date.
+                fetched = (df["ingested_at"] + IST_OFFSET) if is_adjusted else None
+                df, changed = adjust_prices(df, actions, fetched)
+                adjustment_applied = changed > 0
+        df = df.drop(columns=["ingested_at"])
 
         async def holidays_fn(lo, hi):
             return await repo.holidays(_EXCHANGE, lo, hi)

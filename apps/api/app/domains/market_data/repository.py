@@ -227,17 +227,25 @@ class MarketDataRepository:
     async def read_candles(
         self, instrument_id: str, timeframe: str,
         start: Optional[datetime] = None, end: Optional[datetime] = None,
+        include_ingested_at: bool = False,
     ) -> pd.DataFrame:
-        stmt = select(
+        """Bars in CANDLE_COLUMNS order; `include_ingested_at` appends the UTC fetch time."""
+        cols = [
             CandleModel.ts, CandleModel.open, CandleModel.high, CandleModel.low,
             CandleModel.close, CandleModel.volume, CandleModel.oi,
-        ).where(CandleModel.instrument_id == instrument_id, CandleModel.timeframe == timeframe)
+        ]
+        if include_ingested_at:
+            cols.append(CandleModel.ingested_at)
+        stmt = select(*cols).where(CandleModel.instrument_id == instrument_id, CandleModel.timeframe == timeframe)
         if start is not None:
             stmt = stmt.where(CandleModel.ts >= start)
         if end is not None:
             stmt = stmt.where(CandleModel.ts <= end)
         rows = (await self.session.execute(stmt.order_by(CandleModel.ts))).all()
-        df = pd.DataFrame(rows, columns=CANDLE_COLUMNS)
+        names = CANDLE_COLUMNS + (["ingested_at"] if include_ingested_at else [])
+        df = pd.DataFrame(rows, columns=names)
+        if include_ingested_at:
+            df["ingested_at"] = pd.to_datetime(df["ingested_at"])
         df["timestamp"] = pd.to_datetime(df["timestamp"])
         return df
 

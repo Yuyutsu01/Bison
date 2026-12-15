@@ -153,7 +153,7 @@ class NseInstrumentProvider:
 
 
 _SPLIT_RE = re.compile(r"From\s*R[se]\.?\s*(\d+(?:\.\d+)?).*?To\s*R[se]\.?\s*(\d+(?:\.\d+)?)", re.I)
-_BONUS_RE = re.compile(r"Bonus\s*(\d+)\s*:\s*(\d+)", re.I)
+_BONUS_RE = re.compile(r"Bonus\s*(?:issue\s*)?(?:of\s*)?(\d+)\s*:\s*(\d+)", re.I)
 
 
 def _nse_date(text: str) -> date:

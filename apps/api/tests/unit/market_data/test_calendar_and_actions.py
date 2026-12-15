@@ -138,3 +138,9 @@ def test_providers_call_expected_endpoints():
     c = next(r for r in seen if r.url.path == "/api/corporates-corporateActions")
     assert c.url.params["index"] == "equities"
     assert c.url.params["from_date"] == "01-01-2025" and c.url.params["to_date"] == "31-12-2025"
+
+
+def test_parse_purpose_bonus_issue_wording():
+    assert parse_purpose("Bonus Issue 1:1") == ("BONUS", 1.0, 1.0)
+    assert parse_purpose("Bonus issue of 1:1") == ("BONUS", 1.0, 1.0)
+    assert parse_purpose("Bonus Issue Of 2 : 1") == ("BONUS", 2.0, 1.0)

@@ -144,3 +144,79 @@ async def test_fixture_mode_alias_and_no_fallback(session, monkeypatch):
     assert (await load_series(session, "nifty 50", "1h")).report.missing_candles == 0
     with pytest.raises(InstrumentNotFoundError):
         await load_series(session, "UNKNOWN", "5m")
+
+
+async def set_ingested_at(session, inst_id, when):
+    from sqlalchemy import update
+    from app.db.models import CandleModel
+    await session.execute(update(CandleModel).where(CandleModel.instrument_id == inst_id)
+                          .values(ingested_at=when))
+    await session.commit()
+
+
+async def yahoo_split_setup(session, ingested_at):
+    # Day 1 fetched pre-split at old scale (200); day 2 post-split (100).
+    repo, inst = await put(
+        session, "RELIANCE",
+        [session_bars("2026-01-05", close0=200.0), session_bars("2026-01-06", close0=100.0)],
+        source="yahoo", is_adjusted=True,
+    )
+    await set_ingested_at(session, inst.id, ingested_at)
+    await repo.upsert_corporate_actions([CorporateAction(
+        "RELIANCE", date(2026, 1, 6), "SPLIT", 2, 1, 0.5, "Split 2 to 1")])
+    return repo, inst
+
+
+@pytest.mark.asyncio
+async def test_adjusted_series_bars_fetched_before_ex_date_are_scaled(session):
+    await yahoo_split_setup(session, datetime(2026, 1, 5, 12, 0))  # UTC, before ex-date
+    s = await load_series(session, "RELIANCE", "5m")
+    assert s.is_adjusted is True and s.adjustment_applied is True
+    assert s.df["close"].iloc[0] == pytest.approx(100.0)
+    assert s.df["close"].iloc[-1] == pytest.approx(100.0)
+    assert "ingested_at" not in s.df.columns
+    raw = await load_series(session, "RELIANCE", "5m", adjust=False)
+    assert raw.df["close"].iloc[0] == pytest.approx(200.0)
+    assert raw.content_hash != s.content_hash
+
+
+@pytest.mark.asyncio
+async def test_adjusted_series_bars_fetched_after_ex_date_not_scaled(session):
+    repo, inst = await put(
+        session, "RELIANCE",
+        [session_bars("2026-01-05", close0=100.0), session_bars("2026-01-06", close0=100.0)],
+        source="yahoo", is_adjusted=True,
+    )
+    await set_ingested_at(session, inst.id, datetime(2026, 1, 7, 12, 0))
+    await repo.upsert_corporate_actions([CorporateAction(
+        "RELIANCE", date(2026, 1, 6), "SPLIT", 2, 1, 0.5, "Split 2 to 1")])
+    s = await load_series(session, "RELIANCE", "5m")
+    assert s.adjustment_applied is False
+    assert s.df["close"].iloc[0] == pytest.approx(100.0)
+
+
+@pytest.mark.asyncio
+async def test_adjusted_series_hash_excludes_ingested_at(session):
+    repo, inst = await put(session, "NIFTY", [session_bars("2026-01-05")])
+    a = await load_series(session, "NIFTY", "5m")
+    await set_ingested_at(session, inst.id, datetime(2020, 1, 1))
+    b = await load_series(session, "NIFTY", "5m")
+    assert a.content_hash == b.content_hash
+
+
+@pytest.mark.asyncio
+async def test_raw_series_ignores_ingested_at(session):
+    await split_setup(session, "broker", False)
+    repo = MarketDataRepository(session)
+    inst = await repo.resolve("RELIANCE")
+    await set_ingested_at(session, inst.id, datetime(2026, 1, 7, 12, 0))
+    s = await load_series(session, "RELIANCE", "5m")
+    assert s.adjustment_applied is True
+    assert s.df["close"].iloc[0] == pytest.approx(100.0)
+
+
+@pytest.mark.asyncio
+async def test_raw_series_without_actions_not_marked_adjusted(session):
+    await put(session, "RELIANCE", [session_bars("2026-01-05")], source="broker", is_adjusted=False)
+    s = await load_series(session, "RELIANCE", "5m")
+    assert s.adjustment_applied is False
