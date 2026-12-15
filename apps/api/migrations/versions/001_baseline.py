@@ -99,7 +99,6 @@ def upgrade() -> None:
         sa.Column('created_at', sa.DateTime(), nullable=True),
         sa.Column('completed_at', sa.DateTime(), nullable=True),
     )
-    op.create_index('ix_backtest_runs_status', 'backtest_runs', ['status'])
 
     op.create_table(
         'trades',
@@ -124,7 +123,6 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     op.drop_table('trades')
-    op.drop_index('ix_backtest_runs_status', table_name='backtest_runs')
     op.drop_table('backtest_runs')
     op.drop_table('datasets')
     op.drop_index('ix_instruments_symbol', table_name='instruments')
