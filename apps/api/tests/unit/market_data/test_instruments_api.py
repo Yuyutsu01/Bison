@@ -79,3 +79,8 @@ def test_candles_unknown_404_and_no_data_404(client):
     resp = client.get("/api/v1/instruments/NIFTY/candles",
                       params={"start": "1990-01-01", "end": "1990-01-05"})
     assert resp.status_code == 404 and "available" in resp.json()["detail"]
+
+
+def test_segment_list_filter(client):
+    rows = client.get("/api/v1/instruments", params={"q": "nifty", "segment": "EQ,INDEX"}).json()
+    assert rows and {r["segment"] for r in rows} <= {"EQ", "INDEX"}

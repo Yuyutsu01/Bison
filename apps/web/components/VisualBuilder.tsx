@@ -13,6 +13,7 @@ import {
 import { cn, inr } from '../lib/format';
 import { Button, Card, Field, PageTransition, SectionTitle, Skeleton, Toggle, useToast } from './ui';
 import RunBacktestModal from './RunBacktestModal';
+import { builderSearchParams } from '../lib/instrumentSearch';
 
 type Group = 'entry' | 'exit';
 
@@ -36,11 +37,11 @@ export default function VisualBuilder() {
 
   const [query, setQuery] = useState('');
 
-  // Instrument search: debounced; empty box shows the default instruments.
+  // Instrument search: debounced, EQ/INDEX only; empty box shows the default instruments.
   useEffect(() => {
     const q = query.trim();
     const handle = setTimeout(() => {
-      api.instruments(q ? { q, limit: 12 } : undefined).then(setInstruments).catch(() => {});
+      api.instruments(builderSearchParams(q)).then(setInstruments).catch(() => {});
     }, q ? 250 : 0);
     return () => clearTimeout(handle);
   }, [query]);

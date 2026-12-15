@@ -1,4 +1,5 @@
 import axios, { AxiosError } from 'axios';
+import { instrumentQuery } from './instrumentSearch';
 
 export const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000/api/v1';
 export const TOKEN_KEY = 'bison_token';
@@ -356,8 +357,11 @@ export const isActiveStatus = (s: string) => ['QUEUED', 'RUNNING', 'CANCELLING',
 // ---------------------------------------------------------------- Endpoints
 
 export const api = {
-  instruments: (params?: { q?: string; segment?: string; limit?: number }) =>
-    apiClient.get<Instrument[]>('/instruments', { params }).then((r) => r.data),
+  /** `segment` may be a list (sent comma-separated, e.g. "EQ,INDEX"). */
+  instruments: (params?: { q?: string; segment?: string | readonly string[]; limit?: number }) =>
+    apiClient
+      .get<Instrument[]>('/instruments', { params: params ? instrumentQuery(params) : undefined })
+      .then((r) => r.data),
   coverage: (symbol: string) =>
     apiClient.get<Coverage[]>(`/instruments/${encodeURIComponent(symbol)}/coverage`).then((r) => r.data),
   candles: (symbol: string, timeframe = '5m', limit = 5000) =>

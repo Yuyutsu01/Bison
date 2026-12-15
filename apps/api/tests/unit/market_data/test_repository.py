@@ -167,3 +167,47 @@ async def test_force_same_source_replaces_series(session):
     out = await repo.read_candles(inst.id, "5m", None, None)
     assert out["timestamp"].tolist() == new["timestamp"].tolist()
     assert (await repo.series(inst.id, "5m")).row_count == 2
+
+
+async def _with_contracts(session):
+    from datetime import date
+    await seed_reference_instruments(session)
+    repo = MarketDataRepository(session)
+    await repo.upsert_instruments([
+        InstrumentRecord("RELIANCE29DEC26FUT", "NSE", "FUT", "RELIANCE 29DEC26 FUT",
+                         underlying_symbol="RELIANCE", expiry=date(2026, 12, 29)),
+        InstrumentRecord("RELIANCE24NOV26FUT", "NSE", "FUT", "RELIANCE 24NOV26 FUT",
+                         underlying_symbol="RELIANCE", expiry=date(2026, 11, 24)),
+        InstrumentRecord("NIFTY29DEC2624000CE", "NSE", "OPT", "NIFTY 29DEC26 24000 CE",
+                         underlying_symbol="NIFTY", expiry=date(2026, 12, 29),
+                         strike=24000.0, option_type="CE"),
+    ])
+    return repo
+
+
+@pytest.mark.asyncio
+async def test_search_ranks_index_and_equity_ahead_of_derivatives(session):
+    repo = await _with_contracts(session)
+    got = [r.symbol for r in await repo.search_instruments("RELIANCE", None, 10)]
+    assert got[0] == "RELIANCE"
+    nifty = [r.segment for r in await repo.search_instruments("NIFTY", None, 10)]
+    first_fo = next(i for i, s in enumerate(nifty) if s in ("FUT", "OPT"))
+    assert all(s in ("INDEX", "EQ") for s in nifty[:first_fo])
+    assert all(s in ("FUT", "OPT") for s in nifty[first_fo:])
+    # prefix-on-symbol stays the next key within the INDEX/EQ tier
+    bank = [r.symbol for r in await repo.search_instruments("BANK", None, 10)]
+    assert bank[0] == "BANKNIFTY"
+
+
+@pytest.mark.asyncio
+async def test_search_segment_list_and_inactive_excluded(session):
+    from datetime import date
+    repo = await _with_contracts(session)
+    got = await repo.search_instruments(None, "EQ,INDEX", 50)
+    assert got and {r.segment for r in got} <= {"EQ", "INDEX"}
+    assert await repo.deactivate_expired(date(2026, 12, 15)) == 1
+    fut = [r.symbol for r in await repo.search_instruments("RELIANCE", "FUT", 10)]
+    assert fut == ["RELIANCE29DEC26FUT"]
+    # expired contracts stay resolvable for backtests
+    assert (await repo.resolve("RELIANCE24NOV26FUT")).is_active is False
+

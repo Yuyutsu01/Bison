@@ -6,7 +6,7 @@ from datetime import date, datetime
 from typing import Any, Iterable, Optional
 
 import pandas as pd
-from sqlalchemy import case, delete, func, select
+from sqlalchemy import case, delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import (
@@ -117,24 +117,45 @@ class MarketDataRepository:
         return inst
 
     async def search_instruments(
-        self, query: Optional[str], segment: Optional[str], limit: int
+        self, query: Optional[str], segment: Optional[str], limit: int,
+        include_inactive: bool = False,
     ) -> list[InstrumentModel]:
-        stmt = select(InstrumentModel).where(InstrumentModel.is_active.is_(True))
-        if segment:
-            stmt = stmt.where(InstrumentModel.segment == segment.upper())
+        """Search by symbol/name. `segment` may be a comma-separated list (e.g. "EQ,INDEX").
+
+        Order: INDEX/EQ before derivatives, then symbol-prefix matches (with a query)
+        or INDEX before EQ (without), then symbol.
+        """
+        stmt = select(InstrumentModel)
+        if not include_inactive:
+            stmt = stmt.where(InstrumentModel.is_active.is_(True))
+        segments = [s.strip().upper() for s in (segment or "").split(",") if s.strip()]
+        if segments:
+            stmt = stmt.where(InstrumentModel.segment.in_(segments))
+        tier = case((InstrumentModel.segment.in_(["INDEX", "EQ"]), 0), else_=1)
         if query:
             q = f"%{query.strip().upper()}%"
             stmt = stmt.where(
                 InstrumentModel.symbol.like(q) | func.upper(InstrumentModel.name).like(q)
             )
-        if query:
             prefix = f"{query.strip().upper()}%"
-            rank = case((InstrumentModel.symbol.like(prefix), 0), else_=1)
+            second = case((InstrumentModel.symbol.like(prefix), 0), else_=1)
         else:
-            rank = case((InstrumentModel.segment == "INDEX", 0),
-                        (InstrumentModel.segment == "EQ", 1), else_=2)
-        stmt = stmt.order_by(rank, InstrumentModel.symbol).limit(limit)
+            second = case((InstrumentModel.segment == "INDEX", 0), else_=1)
+        stmt = stmt.order_by(tier, second, InstrumentModel.symbol).limit(limit)
         return list((await self.session.execute(stmt)).scalars().all())
+
+    async def deactivate_expired(self, today: date) -> int:
+        """Mark F&O contracts that expired before `today` inactive; returns rows changed."""
+        result = await self.session.execute(
+            update(InstrumentModel).where(
+                InstrumentModel.segment.in_(["FUT", "OPT"]),
+                InstrumentModel.expiry.is_not(None),
+                InstrumentModel.expiry < today,
+                InstrumentModel.is_active.is_(True),
+            ).values(is_active=False)
+        )
+        await self.session.commit()
+        return result.rowcount or 0
 
     # ---- candles -------------------------------------------------------
     async def series(self, instrument_id: str, timeframe: str) -> Optional[CandleSeriesModel]:

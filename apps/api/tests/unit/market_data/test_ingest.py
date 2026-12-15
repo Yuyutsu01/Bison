@@ -168,3 +168,17 @@ async def test_ingest_candles_default_end_is_ist_now(session_factory):
     await svc.ingest_candles(["NIFTY"], ["1d"])
     assert seen["end"] == now
 
+
+
+async def test_fo_ingest_deactivates_expired_contracts(session_factory):
+    from app.db.models import InstrumentModel
+    svc = make_service(session_factory)  # FIXED_NOW = 2026-12-15
+    async with session_factory() as s:
+        await MarketDataRepository(s).upsert_instruments([InstrumentRecord(
+            "NIFTY27NOV26FUT", "NSE", "FUT", "old", underlying_symbol="NIFTY",
+            expiry=date(2026, 11, 27))])
+    await svc.ingest_fo_bhavcopy(date(2026, 12, 14), date(2026, 12, 14))
+    async with session_factory() as s:
+        rows = {r.symbol: r.is_active for r in (await s.execute(select(InstrumentModel))).scalars()}
+    assert rows["NIFTY27NOV26FUT"] is False
+    assert rows["NIFTY14DEC26FUT"] is True  # expiry 2027-01-03

@@ -210,6 +210,10 @@ class IngestionService:
                     else:
                         total += await self._write_fo_day(*result)
                 day += timedelta(days=1)
+            async with self._sf() as s:
+                expired = await MarketDataRepository(s).deactivate_expired(self._now().date())
+            if expired:
+                logger.info("fo-bhavcopy: %d expired contracts marked inactive", expired)
             return total
 
         return await self._tracked(
