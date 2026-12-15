@@ -117,7 +117,7 @@ Bison reads real NSE data from TimescaleDB (instruments, F&O contracts, candles,
 | NSE archives / API | Instrument list, F&O bhavcopy (UDiFF format, July 2024 onward), holidays, corporate actions | Polite rate limiting; F&O backfill defaults to NIFTY, BANKNIFTY, FINNIFTY (`--include-stock-fo` adds stock F&O) |
 | Yahoo Finance (`yfinance`) | Equity and index candles (already split-adjusted) | 5m history reaches about 60 days at most (Yahoo often returns less) but grows with each daily run; 1d goes back years |
 
-Each (instrument, timeframe) series has one source. Ingesting from a different source is refused unless `--force` is passed, which replaces the whole series. A run fails only when there is no data in range or when more than `BISON_MAX_MISSING_PCT` of expected bars are missing; smaller gaps are reported as warnings in the backtest report.
+Each (instrument, timeframe) series has one source. Ingesting from a different source is refused unless `--force` is passed, which replaces the whole series. A run fails only when there is no data in range or when more than `BISON_MAX_MISSING_PCT` of expected bars are missing; smaller gaps are reported as warnings in the backtest report. Missing bars are counted only in years whose NSE holiday calendar has been ingested (`ingest calendar --year YYYY`); other years are excluded and the report says so.
 
 Configuration (environment):
 

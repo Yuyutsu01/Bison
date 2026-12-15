@@ -10,7 +10,7 @@ import pandas as pd
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domains.market_data.adjustment import IST_OFFSET, adjust_prices
-from app.domains.market_data.calendar import count_missing
+from app.domains.market_data.calendar import count_missing, format_years
 from app.domains.market_data.config import market_data_mode, max_missing_pct
 from app.domains.market_data.hashing import content_hash
 from app.domains.market_data.loader import (
@@ -91,6 +91,9 @@ async def load_series(
 
         async def holidays_fn(lo, hi):
             return await repo.holidays(_EXCHANGE, lo, hi)
+
+        async def calendar_years_fn():
+            return await repo.holiday_years(_EXCHANGE)
     else:
         key = " ".join((symbol or "").upper().split())
         key = _FIXTURE_ALIASES.get(key, key)
@@ -108,6 +111,9 @@ async def load_series(
         async def holidays_fn(lo, hi):
             return set()
 
+        async def calendar_years_fn():
+            return None  # fixtures: weekday calendar, every year counted
+
     df, report = MarketDataLoader.process_and_validate(df, symbol_out)
     if df.empty:
         raise _no_data(symbol_out, timeframe, available_start, available_end)
@@ -115,7 +121,15 @@ async def load_series(
 
     days = pd.to_datetime(df["timestamp"]).dt.date
     holidays = await holidays_fn(days.min(), days.max())
-    expected, missing = count_missing(df, timeframe, holidays)
+    calendar_years = await calendar_years_fn()
+    expected, missing = count_missing(df, timeframe, holidays, calendar_years)
+    if calendar_years is not None:
+        uncovered = sorted(set(days.map(lambda d: d.year)) - calendar_years)
+        if uncovered:
+            report.issues.append(
+                f"holiday calendar unavailable for {format_years(uncovered)}; "
+                "missing bars not counted for those years"
+            )
     pct = (missing / expected * 100.0) if expected else 0.0
     report.expected_bars, report.missing_candles, report.missing_pct = expected, missing, pct
     if missing:

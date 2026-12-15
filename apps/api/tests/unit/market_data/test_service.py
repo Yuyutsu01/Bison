@@ -27,9 +27,11 @@ def session_bars(day: str, n=75, close0=100.0, skip=()):
     })
 
 
-async def put(session, symbol, frames, source="yahoo", is_adjusted=True):
+async def put(session, symbol, frames, source="yahoo", is_adjusted=True, holiday_years=(2026,)):
     await seed_reference_instruments(session)
     repo = MarketDataRepository(session)
+    # Missing bars are only counted in years with holiday data; seed a holiday per year.
+    await repo.upsert_holidays([Holiday("NSE", date(y, 12, 25), "Christmas") for y in holiday_years])
     inst = await repo.resolve(symbol)
     await repo.upsert_candles(inst.id, "5m", pd.concat(frames, ignore_index=True), source, is_adjusted)
     return repo, inst
@@ -220,3 +222,34 @@ async def test_raw_series_without_actions_not_marked_adjusted(session):
     await put(session, "RELIANCE", [session_bars("2026-01-05")], source="broker", is_adjusted=False)
     s = await load_series(session, "RELIANCE", "5m")
     assert s.adjustment_applied is False
+
+
+@pytest.mark.asyncio
+async def test_years_without_holiday_data_not_counted_missing(session, monkeypatch):
+    monkeypatch.setenv("BISON_MAX_MISSING_PCT", "100")
+    # 2025 has a half session (counted nowhere), 2026 a full one; only 2026 has holidays.
+    await put(session, "NIFTY", [
+        session_bars("2025-12-30", skip=range(40)), session_bars("2026-01-05"),
+    ])
+    s = await load_series(session, "NIFTY", "5m")
+    # 2026-01-01..05: Thu, Fri, Mon -> 3 sessions expected, 2 missing entirely.
+    assert s.report.expected_bars == 3 * 75
+    assert s.report.missing_candles == 2 * 75
+    assert any("holiday calendar unavailable for 2025" in i for i in s.report.issues)
+
+
+@pytest.mark.asyncio
+async def test_no_holiday_data_at_all_counts_nothing(session):
+    await put(session, "NIFTY", [session_bars("2024-01-05", skip=range(30)),
+                                 session_bars("2025-01-06")], holiday_years=())
+    s = await load_series(session, "NIFTY", "5m")
+    assert s.report.expected_bars == 0 and s.report.missing_candles == 0
+    assert any("holiday calendar unavailable for 2024–2025" in i for i in s.report.issues)
+
+
+@pytest.mark.asyncio
+async def test_fixture_mode_has_no_calendar_exclusion(session, monkeypatch):
+    monkeypatch.setenv("BISON_MARKET_DATA", "fixtures")
+    s = await load_series(session, "NIFTY", "5m")
+    assert s.report.expected_bars > 0
+    assert not any("holiday calendar" in i for i in s.report.issues)

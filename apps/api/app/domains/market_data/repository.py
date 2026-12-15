@@ -265,6 +265,12 @@ class MarketDataRepository:
             )
         )).scalars().all())
 
+    async def holiday_years(self, exchange: str) -> set[int]:
+        """Years with at least one stored holiday (i.e. a calendar was ingested)."""
+        return {d.year for d in (await self.session.execute(
+            select(TradingHolidayModel.date).where(TradingHolidayModel.exchange == exchange)
+        )).scalars().all()}
+
     # ---- corporate actions --------------------------------------------
     async def upsert_corporate_actions(self, actions: Iterable[CorporateAction]) -> int:
         actions = list(actions)

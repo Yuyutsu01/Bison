@@ -144,3 +144,10 @@ def test_parse_purpose_bonus_issue_wording():
     assert parse_purpose("Bonus Issue 1:1") == ("BONUS", 1.0, 1.0)
     assert parse_purpose("Bonus issue of 1:1") == ("BONUS", 1.0, 1.0)
     assert parse_purpose("Bonus Issue Of 2 : 1") == ("BONUS", 2.0, 1.0)
+
+
+def test_count_missing_restricted_to_years():
+    df = pd.DataFrame({"timestamp": pd.to_datetime(["2025-12-31", "2026-01-05"])})
+    assert count_missing(df, "1d", set(), years={2026}) == (3, 2)  # Jan 1, 2, 5
+    assert count_missing(df, "1d", set(), years=set()) == (0, 0)
+    assert count_missing(df, "1d", set()) == (4, 2)
