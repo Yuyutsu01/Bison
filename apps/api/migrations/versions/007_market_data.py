@@ -35,9 +35,7 @@ def upgrade() -> None:
         batch.alter_column('exchange', existing_type=sa.String(length=20), nullable=False, server_default='NSE')
         batch.create_index('ix_instruments_symbol', ['symbol'], unique=False)
         batch.create_index('ix_instruments_underlying_symbol', ['underlying_symbol'], unique=False)
-        batch.create_unique_constraint(
-            'uq_instrument_contract', ['exchange', 'symbol', 'expiry', 'strike', 'option_type']
-        )
+        batch.create_unique_constraint('uq_instrument_contract', ['exchange', 'symbol'])
 
     op.create_table(
         'instrument_aliases',

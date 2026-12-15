@@ -15,3 +15,11 @@ def test_candle_primary_key():
 
 def test_backtest_runs_has_config_identity():
     assert "config_identity" in Base.metadata.tables["backtest_runs"].c
+
+
+def test_instrument_contract_unique_on_exchange_symbol():
+    from sqlalchemy import UniqueConstraint
+    t = Base.metadata.tables["instruments"]
+    cons = {c.name: [col.name for col in c.columns]
+            for c in t.constraints if isinstance(c, UniqueConstraint)}
+    assert cons["uq_instrument_contract"] == ["exchange", "symbol"]

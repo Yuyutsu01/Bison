@@ -65,7 +65,7 @@ class StrategyVersionModel(Base):
 class InstrumentModel(Base):
     __tablename__ = "instruments"
     __table_args__ = (
-        UniqueConstraint("exchange", "symbol", "expiry", "strike", "option_type", name="uq_instrument_contract"),
+        UniqueConstraint("exchange", "symbol", name="uq_instrument_contract"),
     )
 
     id = Column(String(36), primary_key=True, default=generate_uuid)
