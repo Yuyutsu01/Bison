@@ -6,7 +6,7 @@ from datetime import date, datetime
 from typing import Any, Iterable, Optional
 
 import pandas as pd
-from sqlalchemy import delete, func, select
+from sqlalchemy import case, delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import (
@@ -127,7 +127,13 @@ class MarketDataRepository:
             stmt = stmt.where(
                 InstrumentModel.symbol.like(q) | func.upper(InstrumentModel.name).like(q)
             )
-        stmt = stmt.order_by(InstrumentModel.symbol).limit(limit)
+        if query:
+            prefix = f"{query.strip().upper()}%"
+            rank = case((InstrumentModel.symbol.like(prefix), 0), else_=1)
+        else:
+            rank = case((InstrumentModel.segment == "INDEX", 0),
+                        (InstrumentModel.segment == "EQ", 1), else_=2)
+        stmt = stmt.order_by(rank, InstrumentModel.symbol).limit(limit)
         return list((await self.session.execute(stmt)).scalars().all())
 
     # ---- candles -------------------------------------------------------
