@@ -136,11 +136,14 @@ python -m app.domains.market_data.ingest fo-bhavcopy --from 2026-10-01 --to 2026
 python -m app.domains.market_data.ingest daily
 ```
 
-`make ingest-backfill` runs instruments, calendar and candles; `make ingest-daily` runs the daily job. With Docker, `docker-compose --profile ingest up -d` starts a container that runs the daily job every 24 hours. Without Docker, schedule it with cron:
+`make ingest-backfill` runs instruments, calendar and candles; `make ingest-daily` runs the daily job. With Docker, `docker-compose --profile ingest up -d` starts a container that runs the daily job at 18:30 Asia/Kolkata every day (`ingest wait-until 18:30` sleeps until the next 18:30 IST, whatever the host timezone). Without Docker, schedule it with cron in IST:
 
 ```cron
+CRON_TZ=Asia/Kolkata
 30 18 * * 1-5 cd /path/apps/api && python -m app.domains.market_data.ingest daily
 ```
+
+All ingestion dates use IST. A run before the 15:30 IST close does not store bars of the still-open session.
 
 Local SQLite development (no Docker) runs in fixture mode: backtests use the deterministic, NSE-session-aligned 5-minute CSVs in `data/fixtures/` (synthetic, for exercising the engine only). Regenerate them with `python data/generate_fixtures.py`. In fixture mode an unknown symbol or an out-of-range date still raises an error; there is no silent fallback.
 

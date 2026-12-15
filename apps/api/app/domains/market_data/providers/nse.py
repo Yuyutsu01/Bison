@@ -12,6 +12,7 @@ from typing import Optional
 import pandas as pd
 
 from app.domains.market_data.adjustment import price_factor
+from app.domains.market_data.clock import ist_now
 from app.domains.market_data.providers.nse_http import (
     CORP_ACTIONS_API,
     EQUITY_LIST,
@@ -142,7 +143,7 @@ class NseInstrumentProvider:
         if csv_bytes is None:
             raise RuntimeError("NSE equity list not available")
         equities = parse_equity_list(csv_bytes)
-        today = self._today or date.today()
+        today = self._today or ist_now().date()
         lots: dict[str, int] = {}
         for back in range(self.LOOKBACK_DAYS + 1):
             day = self._fo.fetch_day(today - timedelta(days=back), None)

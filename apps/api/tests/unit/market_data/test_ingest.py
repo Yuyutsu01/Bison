@@ -54,12 +54,16 @@ class FakeBhavcopy:
         return [rec], {sym: frame}
 
 
-def make_service(session_factory, candles=None, bhav=None):
+FIXED_NOW = datetime(2026, 12, 15, 20, 0)  # naive IST, after market close
+
+
+def make_service(session_factory, candles=None, bhav=None, now=lambda: FIXED_NOW, **kw):
     registry = ProviderRegistry(
-        instruments=None, fo_bhavcopy=bhav or FakeBhavcopy(),
+        instruments=kw.pop("instruments", None), fo_bhavcopy=bhav or FakeBhavcopy(),
         candles={"1d": candles or FakeCandles()},
+        **{k: kw.pop(k) for k in ("calendar", "corporate_actions") if k in kw},
     )
-    return IngestionService(session_factory, registry, nifty50_fetcher=lambda: ["TCS"])
+    return IngestionService(session_factory, registry, nifty50_fetcher=lambda: ["TCS"], now=now)
 
 
 async def seeded(session_factory):
@@ -132,3 +136,35 @@ async def test_default_symbols_env_override(session_factory, monkeypatch):
     assert await svc.default_symbols() == ["NIFTY", "BANKNIFTY", "FINNIFTY", "TCS"]
     monkeypatch.setenv("BISON_INGEST_SYMBOLS", "NIFTY,TCS")
     assert await svc.default_symbols() == ["NIFTY", "TCS"]
+
+
+async def test_ingest_drops_current_session_bars_before_close(session_factory):
+    await seeded(session_factory)
+    svc = make_service(session_factory, now=lambda: datetime(2026, 12, 5, 11, 0))
+    assert await svc.ingest_candles(["NIFTY"], ["1d"]) == 4
+    async with session_factory() as s:
+        repo = MarketDataRepository(s)
+        series = await repo.series((await repo.resolve("NIFTY")).id, "1d")
+    assert series.last_ts.date() == date(2026, 12, 4)
+
+
+async def test_ingest_keeps_current_session_bars_after_close(session_factory):
+    await seeded(session_factory)
+    svc = make_service(session_factory, now=lambda: datetime(2026, 12, 5, 15, 30))
+    assert await svc.ingest_candles(["NIFTY"], ["1d"]) == 5
+
+
+async def test_ingest_candles_default_end_is_ist_now(session_factory):
+    seen = {}
+
+    class Spy(FakeCandles):
+        def fetch_candles(self, instrument, timeframe, start, end):
+            seen["end"] = end
+            return super().fetch_candles(instrument, timeframe, start, end)
+
+    await seeded(session_factory)
+    now = datetime(2026, 12, 15, 19, 0)
+    svc = make_service(session_factory, candles=Spy(), now=lambda: now)
+    await svc.ingest_candles(["NIFTY"], ["1d"])
+    assert seen["end"] == now
+

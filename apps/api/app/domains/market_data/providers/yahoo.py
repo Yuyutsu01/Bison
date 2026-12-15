@@ -2,15 +2,16 @@
 
 from __future__ import annotations
 
-from datetime import datetime, time, timedelta
+from datetime import datetime, timedelta
 from typing import Callable, Optional
-from zoneinfo import ZoneInfo
 
 import pandas as pd
 
+from app.domains.market_data.clock import IST, MARKET_CLOSE as _MARKET_CLOSE
+from app.domains.market_data.clock import MARKET_OPEN as _MARKET_OPEN
+from app.domains.market_data.clock import ist_now as _ist_now
 from app.domains.market_data.types import InstrumentNotFoundError
 
-IST = ZoneInfo("Asia/Kolkata")
 COLUMNS = ["timestamp", "open", "high", "low", "close", "volume"]
 _TF_MAP = {"5m": "5m", "15m": "15m", "1h": "60m", "1d": "1d"}
 _MAX_HISTORY = {
@@ -20,13 +21,6 @@ _MAX_HISTORY = {
     "1d": None,
 }
 _CHUNK = {"5m": timedelta(days=59), "15m": timedelta(days=59), "1h": timedelta(days=365), "1d": None}
-_MARKET_OPEN = time(9, 15)
-_MARKET_CLOSE = time(15, 30)
-
-
-def _ist_now() -> datetime:
-    return datetime.now(IST).replace(tzinfo=None)
-
 
 class YahooCandleProvider:
     name = "yahoo"

@@ -15,6 +15,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.db.models import CandleSeriesModel, IngestionRunModel, InstrumentModel
+from app.domains.market_data.clock import MARKET_CLOSE, ist_now, seconds_until
 from app.domains.market_data.providers import ProviderRegistry
 from app.domains.market_data.providers.nse import parse_nifty50_symbols
 from app.domains.market_data.providers.nse_http import NIFTY50_LIST
@@ -36,10 +37,12 @@ class IngestionService:
         session_factory: async_sessionmaker,
         registry: ProviderRegistry,
         nifty50_fetcher: Optional[Callable[[], list[str]]] = None,
+        now: Callable[[], datetime] = ist_now,
     ):
         self._sf = session_factory
         self._registry = registry
         self._nifty50_fetcher = nifty50_fetcher
+        self._now = now  # naive IST wall clock
 
     # ---- run bookkeeping ----------------------------------------------
     async def _start_run(
@@ -119,7 +122,7 @@ class IngestionService:
         force: bool = False, incremental: bool = False,
     ) -> int:
         """`incremental` starts each series from its stored last_ts (used by the daily job)."""
-        end_ts = end or datetime.now()
+        end_ts = end or self._now()
         failures: list[str] = []
         attempted = 0
 
@@ -172,12 +175,21 @@ class IngestionService:
                 window = provider.max_history(tf)
                 series_start = end - (window if window is not None else DAILY_HISTORY)
             df = await asyncio.to_thread(provider.fetch_candles, inst, tf, series_start, end)
+            df = self._drop_open_session(df)
             if df is None or len(df) == 0:
                 logger.info("candles %s/%s: provider returned no rows", symbol, tf)
                 return 0  # never force-replace with an empty frame
             return await repo.upsert_candles(
                 inst.id, tf, df, provider.name, provider.is_adjusted, force=force
             )
+
+    def _drop_open_session(self, df: Optional[pd.DataFrame]) -> Optional[pd.DataFrame]:
+        """Before the 15:30 IST close, today's bars are still forming: never store them."""
+        now = self._now()
+        if df is None or len(df) == 0 or now.time() >= MARKET_CLOSE:
+            return df
+        days = pd.to_datetime(df["timestamp"]).dt.date
+        return df[days != now.date()].reset_index(drop=True)
 
     # ---- F&O bhavcopy ---------------------------------------------------
     async def ingest_fo_bhavcopy(
@@ -246,7 +258,7 @@ class IngestionService:
         return parse_nifty50_symbols(data)
 
     async def ingest_daily(self) -> dict[str, int]:
-        today = date.today()
+        today = self._now().date()
         out: dict[str, int] = {}
         out["instruments"] = await self.ingest_instruments()
         out["calendar"] = await self.ingest_calendar(today.year)
@@ -273,8 +285,12 @@ def _build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="python -m app.domains.market_data.ingest")
     p.add_argument(
         "command",
-        choices=["instruments", "calendar", "corporate-actions", "candles", "fo-bhavcopy", "daily"],
+        choices=[
+            "instruments", "calendar", "corporate-actions", "candles", "fo-bhavcopy", "daily",
+            "wait-until",
+        ],
     )
+    p.add_argument("at", nargs="?", default="18:30", help="HH:MM IST, for wait-until")
     p.add_argument("--year", type=int)
     p.add_argument("--from", dest="start", type=date.fromisoformat)
     p.add_argument("--to", dest="end", type=date.fromisoformat)
@@ -291,7 +307,7 @@ def _csv(value: Optional[str]) -> list[str]:
 
 async def run_command(service: IngestionService, args: argparse.Namespace) -> str:
     cmd = args.command
-    today = date.today()
+    today = ist_now().date()
     if cmd == "instruments":
         return f"instruments: {await service.ingest_instruments()} upserted"
     if cmd == "calendar":
@@ -318,6 +334,11 @@ async def run_command(service: IngestionService, args: argparse.Namespace) -> st
 
 async def _main(argv: Optional[list[str]] = None) -> int:
     args = _build_parser().parse_args(argv)
+    if args.command == "wait-until":
+        delay = seconds_until(args.at)
+        print(f"wait-until: sleeping {delay:.0f}s until {args.at} Asia/Kolkata", flush=True)
+        await asyncio.sleep(delay)
+        return 0
     from app.db.base import Base
     import app.db.models  # noqa: F401
     from app.db.session import AsyncSessionLocal, async_engine
