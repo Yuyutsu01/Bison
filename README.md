@@ -104,7 +104,7 @@ The market-data layer reshapes the `instruments` table. Startup `create_all` onl
 ### Tests
 
 ```bash
-cd apps/api && python -m pytest tests/        # backend suite (91 tests)
+cd apps/api && python -m pytest tests/        # backend suite (210 tests; 13 skip without TEST_DATABASE_URL)
 cd apps/web && npm test                       # frontend unit tests (vitest)
 ```
 
