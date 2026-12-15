@@ -54,6 +54,21 @@ services:
       redis:
         condition: service_healthy
 
+  ingest:
+    build:
+      context: ./apps/api
+      dockerfile: Dockerfile
+    container_name: bison_ingest
+    restart: unless-stopped
+    profiles: ["ingest"]
+    command: sh -c "while true; do python -m app.domains.market_data.ingest daily; sleep 86400; done"
+    environment:
+      - DATABASE_URL=postgresql+asyncpg://bison_user:bison_password@db:5432/bison_db
+      - BISON_MARKET_DATA=db
+    depends_on:
+      db:
+        condition: service_healthy
+
   web:
     build:
       context: ./apps/web
