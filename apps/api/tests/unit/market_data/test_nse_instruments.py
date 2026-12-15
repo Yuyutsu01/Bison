@@ -165,3 +165,15 @@ def test_default_registry_shape():
     assert reg.instruments is not None and reg.fo_bhavcopy is not None
     assert set(reg.candles) == {"5m", "15m", "1h", "1d"}
     assert reg.calendar is not None and reg.corporate_actions is not None
+
+
+def test_http_client_retries_connection_reset():
+    calls = []
+
+    def handler(req):
+        calls.append(1)
+        if len(calls) < 3:
+            raise httpx.RemoteProtocolError("connection reset", request=req)
+        return httpx.Response(200, content=b"ok")
+
+    assert _client(handler).get_archive("/a") == b"ok" and len(calls) == 3

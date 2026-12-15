@@ -58,7 +58,7 @@ class NseHttpClient:
                 last_exc = httpx.HTTPStatusError(
                     f"{resp.status_code} from {url}", request=resp.request, response=resp
                 )
-            except httpx.TimeoutException as exc:
+            except httpx.TransportError as exc:  # timeouts, connection resets, protocol errors
                 last_exc = exc
             if attempt < len(_BACKOFF_SECONDS):
                 self._sleep(_BACKOFF_SECONDS[attempt])

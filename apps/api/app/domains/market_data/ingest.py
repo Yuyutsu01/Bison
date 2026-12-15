@@ -31,6 +31,23 @@ DAILY_HISTORY = timedelta(days=3650)
 BHAVCOPY_SOURCE = "nse_bhavcopy"
 
 
+class DailyIngestError(RuntimeError):
+    """Raised after every daily step ran when one or more of them failed."""
+
+    def __init__(self, results: dict[str, int], failures: dict[str, str]):
+        self.results, self.failures = results, failures
+        super().__init__(
+            f"{len(failures)} daily step(s) failed: "
+            + "; ".join(f"{k}: {v}" for k, v in failures.items())
+        )
+
+
+def daily_summary(results: dict[str, int], failures: dict[str, str]) -> str:
+    steps = list(results) + [k for k in failures if k not in results]
+    parts = [f"{k}={'FAILED' if k in failures else results[k]}" for k in steps]
+    return "daily: " + ", ".join(parts + [f"failed={len(failures)}"])
+
+
 class IngestionService:
     def __init__(
         self,
@@ -262,25 +279,47 @@ class IngestionService:
         return parse_nifty50_symbols(data)
 
     async def ingest_daily(self) -> dict[str, int]:
+        """Run every step even if earlier ones fail; raise DailyIngestError at the end if any did."""
         today = self._now().date()
         out: dict[str, int] = {}
-        out["instruments"] = await self.ingest_instruments()
-        out["calendar"] = await self.ingest_calendar(today.year)
-        out["corporate_actions"] = await self.ingest_corporate_actions(
-            today - timedelta(days=30), today
-        )
-        out["candles"] = await self.ingest_candles(
-            await self.default_symbols(), DEFAULT_TIMEFRAMES, incremental=True
-        )
-        async with self._sf() as s:
-            last = (await s.execute(
-                select(func.max(CandleSeriesModel.last_ts)).where(
-                    CandleSeriesModel.source == BHAVCOPY_SOURCE,
-                    CandleSeriesModel.timeframe == "1d",
-                )
-            )).scalar()
-        fo_start = last.date() if last is not None else today - timedelta(days=30)
-        out["fo_bhavcopy"] = await self.ingest_fo_bhavcopy(fo_start, today)
+        failures: dict[str, str] = {}
+
+        async def step(name: str, work: Callable[[], Awaitable[int]]) -> None:
+            try:
+                out[name] = await work()
+            except Exception as exc:
+                logger.error("daily step %s failed: %s: %s", name, type(exc).__name__, exc,
+                             exc_info=True)
+                failures[name] = f"{type(exc).__name__}: {exc}"
+
+        async def candles() -> int:
+            try:
+                symbols = await self.default_symbols()
+            except Exception as exc:  # no candles run started yet: record one as FAILED
+                run_id = await self._start_run("yahoo", "candles")
+                await self._finish_run(run_id, "FAILED", error=f"{type(exc).__name__}: {exc}")
+                raise
+            return await self.ingest_candles(symbols, DEFAULT_TIMEFRAMES, incremental=True)
+
+        async def fo_bhavcopy() -> int:
+            async with self._sf() as s:
+                last = (await s.execute(
+                    select(func.max(CandleSeriesModel.last_ts)).where(
+                        CandleSeriesModel.source == BHAVCOPY_SOURCE,
+                        CandleSeriesModel.timeframe == "1d",
+                    )
+                )).scalar()
+            fo_start = last.date() if last is not None else today - timedelta(days=30)
+            return await self.ingest_fo_bhavcopy(fo_start, today)
+
+        await step("instruments", self.ingest_instruments)
+        await step("calendar", lambda: self.ingest_calendar(today.year))
+        await step("corporate_actions", lambda: self.ingest_corporate_actions(
+            today - timedelta(days=30), today))
+        await step("candles", candles)
+        await step("fo_bhavcopy", fo_bhavcopy)
+        if failures:
+            raise DailyIngestError(out, failures)
         return out
 
 
@@ -332,8 +371,21 @@ async def run_command(service: IngestionService, args: argparse.Namespace) -> st
         start, end = args.start or today, args.end or today
         n = await service.ingest_fo_bhavcopy(start, end, args.include_stock_fo)
         return f"fo-bhavcopy {start}..{end}: {n} rows written"
-    result = await service.ingest_daily()
-    return "daily: " + ", ".join(f"{k}={v}" for k, v in result.items())
+    return daily_summary(await service.ingest_daily(), {})
+
+
+async def execute(service: IngestionService, args: argparse.Namespace) -> int:
+    """Run one command, print its summary line; exit code 1 on any (partial) failure."""
+    try:
+        print(await run_command(service, args), flush=True)
+        return 0
+    except DailyIngestError as exc:
+        print(daily_summary(exc.results, exc.failures), flush=True)
+        print(f"{args.command} FAILED: {exc}", file=sys.stderr)
+        return 1
+    except Exception as exc:
+        print(f"{args.command} FAILED: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
 
 
 async def _main(argv: Optional[list[str]] = None) -> int:
@@ -354,11 +406,7 @@ async def _main(argv: Optional[list[str]] = None) -> int:
         await ensure_timescale(conn)
     service = IngestionService(AsyncSessionLocal, default_registry())
     try:
-        print(await run_command(service, args))
-        return 0
-    except Exception as exc:
-        print(f"{args.command} FAILED: {type(exc).__name__}: {exc}", file=sys.stderr)
-        return 1
+        return await execute(service, args)
     finally:
         await async_engine.dispose()
 

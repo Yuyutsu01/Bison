@@ -182,3 +182,79 @@ async def test_fo_ingest_deactivates_expired_contracts(session_factory):
         rows = {r.symbol: r.is_active for r in (await s.execute(select(InstrumentModel))).scalars()}
     assert rows["NIFTY27NOV26FUT"] is False
     assert rows["NIFTY14DEC26FUT"] is True  # expiry 2027-01-03
+
+
+class BrokenInstruments:
+    def fetch_instruments(self):
+        raise RuntimeError("NSE down")
+
+
+class FakeCalendar:
+    def fetch_holidays(self, year):
+        from app.domains.market_data.types import Holiday
+        return [Holiday("NSE", date(year, 12, 25), "Christmas")]
+
+
+class FakeActions:
+    def fetch_actions(self, start, end):
+        return []
+
+
+async def test_daily_failing_step_does_not_stop_later_steps(session_factory):
+    from app.domains.market_data.ingest import DailyIngestError
+    await seeded(session_factory)
+    svc = make_service(session_factory, instruments=BrokenInstruments(),
+                       calendar=FakeCalendar(), corporate_actions=FakeActions())
+    with pytest.raises(DailyIngestError) as e:
+        await svc.ingest_daily()
+    assert set(e.value.failures) == {"instruments"}
+    assert e.value.results["candles"] > 0 and e.value.results["calendar"] == 1
+    assert "fo_bhavcopy" in e.value.results
+    status = {r.data_type: r.status for r in await runs(session_factory)}
+    assert status["instruments"] == "FAILED"
+    assert status["candles"] == "COMPLETED" and status["fo_bhavcopy"] == "COMPLETED"
+
+
+async def test_daily_symbol_list_failure_recorded_as_failed_candles_run(session_factory):
+    from app.domains.market_data.ingest import DailyIngestError
+
+    def no_list():
+        raise RuntimeError("list unavailable")
+
+    await seeded(session_factory)
+    svc = make_service(session_factory, instruments=BrokenInstruments(),
+                       calendar=FakeCalendar(), corporate_actions=FakeActions())
+    svc._nifty50_fetcher = no_list
+    with pytest.raises(DailyIngestError) as e:
+        await svc.ingest_daily()
+    assert set(e.value.failures) == {"instruments", "candles"}
+    status = {r.data_type: r.status for r in await runs(session_factory)}
+    assert status["candles"] == "FAILED" and status["fo_bhavcopy"] == "COMPLETED"
+
+
+async def test_cli_daily_partial_failure_exit_code_and_summary(session_factory, capsys):
+    from argparse import Namespace
+    from app.domains.market_data.ingest import execute
+    await seeded(session_factory)
+    svc = make_service(session_factory, instruments=BrokenInstruments(),
+                       calendar=FakeCalendar(), corporate_actions=FakeActions())
+    code = await execute(svc, Namespace(command="daily"))
+    out = capsys.readouterr()
+    assert code == 1
+    assert "instruments=FAILED" in out.out and "failed=1" in out.out
+    assert "NSE down" in out.err
+
+
+async def test_cli_daily_success_exit_zero(session_factory, capsys):
+    from argparse import Namespace
+    from app.domains.market_data.ingest import execute
+
+    class OkInstruments:
+        def fetch_instruments(self):
+            return []
+
+    await seeded(session_factory)
+    svc = make_service(session_factory, instruments=OkInstruments(),
+                       calendar=FakeCalendar(), corporate_actions=FakeActions())
+    assert await execute(svc, Namespace(command="daily")) == 0
+    assert "failed=0" in capsys.readouterr().out

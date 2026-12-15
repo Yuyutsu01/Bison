@@ -143,7 +143,7 @@ CRON_TZ=Asia/Kolkata
 30 18 * * 1-5 cd /path/apps/api && python -m app.domains.market_data.ingest daily
 ```
 
-All ingestion dates use IST. A run before the 15:30 IST close does not store bars of the still-open session.
+Each daily step (instruments, calendar, corporate actions, candles, F&O bhavcopy) runs even if an earlier one fails; failures are recorded in `ingestion_runs`, the summary line ends with `failed=N`, and the command exits non-zero. All ingestion dates use IST. A run before the 15:30 IST close does not store bars of the still-open session.
 
 Local SQLite development (no Docker) runs in fixture mode: backtests use the deterministic, NSE-session-aligned 5-minute CSVs in `data/fixtures/` (synthetic, for exercising the engine only). Regenerate them with `python data/generate_fixtures.py`. In fixture mode an unknown symbol or an out-of-range date still raises an error; there is no silent fallback.
 
