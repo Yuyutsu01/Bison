@@ -74,7 +74,8 @@ def test_parse_fo_bhavcopy_contract_fields():
 def test_weekly_and_monthly_expiries_get_distinct_symbols():
     recs, frames = parse_fo_bhavcopy(_read("BhavCopy_NSE_FO_sample.csv"), None)
     symbols = [r.symbol for r in recs]
-    assert len(symbols) == len(set(symbols)) == len(frames)
+    assert len(symbols) == len(set(symbols))
+    assert set(frames) <= set(symbols)  # untraded contracts have no bar
     same = [r for r in recs if r.underlying_symbol == "NIFTY" and r.option_type == "CE" and r.strike == 26600.0]
     assert {r.symbol for r in same} == {"NIFTY22DEC2626600CE", "NIFTY29DEC2626600CE"}
 
@@ -82,7 +83,8 @@ def test_weekly_and_monthly_expiries_get_distinct_symbols():
 def test_parse_fo_bhavcopy_filters_underlyings():
     recs, frames = parse_fo_bhavcopy(_read("BhavCopy_NSE_FO_sample.csv"), {"NIFTY"})
     assert recs and {r.underlying_symbol for r in recs} == {"NIFTY"}
-    assert set(frames) == {r.symbol for r in recs}
+    assert set(frames) <= {r.symbol for r in recs}
+    assert "NIFTY29DEC2628400PE" not in frames  # TtlTradgVol == 0 in the sample
 
 
 def test_underlying_lot_sizes_uses_nearest_future():
@@ -177,3 +179,17 @@ def test_http_client_retries_connection_reset():
         return httpx.Response(200, content=b"ok")
 
     assert _client(handler).get_archive("/a") == b"ok" and len(calls) == 3
+
+
+def test_parse_fo_bhavcopy_skips_bars_of_untraded_contracts():
+    import io
+    import pandas as pd
+    df = pd.read_csv(io.BytesIO(_read("BhavCopy_NSE_FO_sample.csv")), dtype=str, keep_default_na=False)
+    df.columns = [c.strip() for c in df.columns]
+    fut = (df["FinInstrmTp"].str.strip() == "IDF") & (df["TckrSymb"].str.strip() == "NIFTY")
+    df.loc[fut, ["TtlTradgVol", "OpnPric", "HghPric", "LwPric"]] = "0"
+    recs, frames = parse_fo_bhavcopy(df.to_csv(index=False).encode(), {"NIFTY"})
+    untraded = {r.symbol for r in recs if r.segment == "FUT"}
+    assert "NIFTY29DEC26FUT" in untraded  # instrument record kept
+    assert untraded.isdisjoint(frames)    # but no zero-price bar stored
+    assert frames and all(f["volume"].iloc[0] > 0 for f in frames.values())

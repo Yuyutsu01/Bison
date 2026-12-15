@@ -86,6 +86,8 @@ def parse_fo_bhavcopy(
                 lot_size=int(float(r["NewBrdLotQty"])),
             )
         )
+        if float(r["TtlTradgVol"] or 0) == 0:
+            continue  # untraded: NSE reports O/H/L as 0, so store the contract but no bar
         frames[symbol] = pd.DataFrame(
             {
                 "timestamp": [pd.Timestamp(r["TradDt"].strip())],
