@@ -29,11 +29,11 @@ from app.db.models import (
     BacktestRunModel, StrategyVersionModel, TradeModel,
     OrderModel, ExecutionModel, PortfolioModel, PositionModel,
     PortfolioSnapshotModel, RiskEventModel, TransactionCostModel,
-    CostProfileVersionModel
+    CostProfileVersionModel, DatasetModel
 )
 from app.domains.strategies.schemas import StrategyDSL
-from app.domains.market_data.loader import MarketDataLoader
-from app.domains.backtesting.configuration import BacktestConfiguration, ENGINE_VERSION
+from app.domains.market_data.service import load_series
+from app.domains.backtesting.configuration import BacktestConfiguration, RunIdentityCalculator, ENGINE_VERSION
 from app.domains.backtesting.orchestrator import BacktestOrchestrator
 from app.domains.backtesting.state_machine import (
     BacktestStatus, BacktestStateMachine, JobCancelledError, StrategyNotFoundError
@@ -141,6 +141,9 @@ async def execute_backtest_job(backtest_run_id: str) -> None:
                 slippage_type=config_dict.get("slippage_type", "ZERO"),
                 slippage_value=config_dict.get("slippage_value", 0.0),
                 cost_profile_version_id=backtest_run.cost_profile_version_id,
+                start_datetime=config_dict.get("start_datetime"),
+                end_datetime=config_dict.get("end_datetime"),
+                price_adjustment=config_dict.get("price_adjustment", "adjusted"),
                 engine_version=config_dict.get("engine_version", ENGINE_VERSION)
             )
 
@@ -151,13 +154,49 @@ async def execute_backtest_job(backtest_run_id: str) -> None:
             if cpv_model:
                 cost_version_domain = _to_domain_cost_profile(cpv_model)
 
+            # 5. Load Market Data for the strategy's instrument and timeframe. This happens
+            # before the commit below so the read stays inside the read transaction.
+            start = datetime.fromisoformat(config.start_datetime) if config.start_datetime else None
+            end = datetime.fromisoformat(config.end_datetime) if config.end_datetime else None
+            series = await load_series(
+                db, dsl.instrument.symbol, config.timeframe, start, end,
+                adjust=config.price_adjustment == "adjusted"
+            )
+            df = series.df
+
+            # Stage-two identity: config plus the content hash of the exact frame used.
+            backtest_run.run_identity = RunIdentityCalculator.calculate_run_identity(
+                config,
+                strategy_dsl_version=version_model.version,
+                dataset_content_hash=series.content_hash,
+            )
+            dataset = DatasetModel(
+                name=f"{series.instrument_symbol} {series.timeframe} {series.range_start:%Y-%m-%d} to {series.range_end:%Y-%m-%d}",
+                symbol=series.instrument_symbol,
+                timeframe=series.timeframe,
+                instrument_id=series.instrument_id,
+                source=series.source,
+                is_adjusted=series.is_adjusted,
+                range_start=series.range_start,
+                range_end=series.range_end,
+                content_hash=series.content_hash,
+                row_count=len(df),
+            )
+            db.add(dataset)
+            await db.flush()
+            backtest_run.dataset_id = dataset.id
+            data_info = {
+                "data_source": series.source,
+                "is_adjusted": series.is_adjusted,
+                "adjustment_applied": series.adjustment_applied,
+                "range_start": series.range_start.isoformat(sep=" "),
+                "range_end": series.range_end.isoformat(sep=" "),
+                "missing_candles": series.report.missing_candles,
+                "expected_bars": series.report.expected_bars,
+            }
+
             # Close the read transaction so the progress monitor can write (SQLite single-writer).
             await db.commit()
-
-            # 5. Load Market Data for the strategy's instrument and timeframe
-            df, _quality_report = await asyncio.to_thread(
-                MarketDataLoader.load_for_instrument, dsl.instrument.symbol, config.timeframe
-            )
 
             # 6. Execute Simulation in a worker thread with live progress + cancellation
             state: Dict[str, Any] = {"processed": 0, "total": len(df), "pct": 0.0}
@@ -195,6 +234,7 @@ async def execute_backtest_job(backtest_run_id: str) -> None:
             metrics["profit_factor"] = res.profit_factor
             metrics["timeframe"] = config.timeframe
             metrics["symbol"] = dsl.instrument.symbol
+            metrics["data"] = data_info
 
             # 7. Atomic Persistence of Quantitative Results
             backtest_run.final_capital = res.final_capital

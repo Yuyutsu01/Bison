@@ -8,11 +8,11 @@ and CSV export.
 
 import io
 import csv
-from typing import List, Optional
-from datetime import datetime
+from typing import List, Literal, Optional
+from datetime import date, datetime
 from fastapi import APIRouter, Depends, HTTPException, status, BackgroundTasks, Header, Query
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, desc
 from sqlalchemy.orm import selectinload
@@ -40,6 +40,15 @@ class CreateBacktestRequest(BaseModel):
     slippage_type: str = Field(default="ZERO", pattern="^(ZERO|FIXED_POINTS|PERCENTAGE)$")
     slippage_value: float = Field(default=0.0, ge=0)
     cost_profile_version_id: Optional[str] = None
+    start_date: Optional[date] = None
+    end_date: Optional[date] = None
+    price_adjustment: Literal["adjusted", "raw"] = "adjusted"
+
+    @model_validator(mode="after")
+    def _check_date_order(self):
+        if self.start_date and self.end_date and self.start_date > self.end_date:
+            raise ValueError("start_date must be on or before end_date.")
+        return self
 
 
 class BacktestStatusDTO(BaseModel):
@@ -185,6 +194,7 @@ class RiskEventDTO(BaseModel):
 class BacktestDetailDTO(BacktestSummaryDTO):
     equity_curve: Optional[list] = None
     execution_metrics: Optional[dict] = None
+    data: Optional[dict] = None
     trades: List[TradeDTO] = []
     portfolio: Optional[PortfolioDTO] = None
 
@@ -237,8 +247,8 @@ async def run_backtest(
     
     Important Logic:
     1. Validates strategy and target version existence.
-    2. Builds BacktestConfiguration and calculates deterministic run_identity.
-    3. Prevents duplicate active jobs with identical run identity.
+    2. Builds BacktestConfiguration and calculates deterministic config_identity.
+    3. Prevents duplicate active jobs with identical config identity.
     4. Persists QUEUED backtest record and dispatches background worker.
     """
     # 1. Retrieve & Validate Strategy
@@ -278,6 +288,9 @@ async def run_backtest(
         dataset_id=req.dataset_id,
         instrument_id=inst_symbol,
         timeframe=inst_tf,
+        start_datetime=f"{req.start_date} 00:00:00" if req.start_date else None,
+        end_datetime=f"{req.end_date} 23:59:59" if req.end_date else None,
+        price_adjustment=req.price_adjustment,
         initial_capital=req.initial_capital,
         slippage_type=req.slippage_type,
         slippage_value=req.slippage_value,
@@ -285,7 +298,8 @@ async def run_backtest(
         engine_version=ENGINE_VERSION
     )
 
-    run_identity = RunIdentityCalculator.calculate_run_identity(
+    # Stage-one identity: config only. run_identity is set by the worker once the data is loaded.
+    config_identity = RunIdentityCalculator.calculate_config_identity(
         config=config,
         strategy_dsl_version=target_version.version
     )
@@ -295,7 +309,7 @@ async def run_backtest(
         select(BacktestRunModel)
         .where(
             BacktestRunModel.user_id == user_id,
-            BacktestRunModel.run_identity == run_identity,
+            BacktestRunModel.config_identity == config_identity,
             BacktestRunModel.status.in_([BacktestStatus.QUEUED.value, BacktestStatus.RUNNING.value])
         )
     )
@@ -322,7 +336,8 @@ async def run_backtest(
         cost_profile_version_id=req.cost_profile_version_id,
         initial_capital=req.initial_capital,
         configuration_json=config.model_dump(),
-        run_identity=run_identity,
+        config_identity=config_identity,
+        run_identity=None,
         engine_version=ENGINE_VERSION,
         status=BacktestStatus.QUEUED.value,
         progress=0.0,
@@ -515,6 +530,7 @@ async def get_backtest(
         **_summary_fields(run),
         equity_curve=run.equity_curve_json,
         execution_metrics=run.execution_metrics_json,
+        data=(run.execution_metrics_json or {}).get("data"),
         trades=trades_dto,
         portfolio=portfolio_dto,
     )

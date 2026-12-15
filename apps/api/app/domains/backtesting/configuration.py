@@ -7,7 +7,7 @@ hash calculation for reproducible backtest identification.
 
 import json
 import hashlib
-from typing import Dict, Any, Optional
+from typing import Dict, Any, Literal, Optional
 from pydantic import BaseModel, Field, ConfigDict
 
 ENGINE_VERSION = "bison-backtest-engine-v0.8.0"
@@ -35,6 +35,7 @@ class BacktestConfiguration(BaseModel):
     position_sizing: Dict[str, Any] = Field(default_factory=lambda: {"type": "FIXED_QUANTITY", "value": 1.0})
     risk_management: Dict[str, Any] = Field(default_factory=lambda: {"end_of_day_exit": True})
     warmup_bars: int = Field(default=0, ge=0)
+    price_adjustment: Literal["adjusted", "raw"] = "adjusted"
     engine_version: str = Field(default=ENGINE_VERSION)
 
 
@@ -44,25 +45,15 @@ class RunIdentityCalculator:
     """
 
     @staticmethod
-    def calculate_run_identity(
+    def _canonical_dict(
         config: BacktestConfiguration,
-        strategy_dsl_version: int = 1,
-        dataset_content_hash: str = "DATASET_DEFAULT_V1",
-        cost_profile_version: int = 1
-    ) -> str:
-        """
-        Computes SHA-256 hash across canonicalized configuration, strategy version,
-        dataset version, cost profile version, and engine version.
-        
-        Important Logic:
-        - Keys are sorted and encoded to eliminate dict-ordering nondeterminism.
-        - Identical inputs strictly produce the exact same hex digest.
-        """
-        canonical_dict = {
+        strategy_dsl_version: int,
+        cost_profile_version: int,
+    ) -> Dict[str, Any]:
+        return {
             "strategy_version_id": config.strategy_version_id,
             "strategy_dsl_version": strategy_dsl_version,
             "dataset_id": config.dataset_id,
-            "dataset_content_hash": dataset_content_hash,
             "instrument_id": config.instrument_id,
             "timeframe": config.timeframe,
             "start_datetime": config.start_datetime,
@@ -76,8 +67,46 @@ class RunIdentityCalculator:
             "position_sizing": config.position_sizing,
             "risk_management": config.risk_management,
             "warmup_bars": config.warmup_bars,
-            "engine_version": config.engine_version
+            "price_adjustment": config.price_adjustment,
+            "engine_version": config.engine_version,
         }
 
+    @staticmethod
+    def _digest(canonical_dict: Dict[str, Any]) -> str:
         canonical_json = json.dumps(canonical_dict, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(canonical_json.encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def calculate_config_identity(
+        config: BacktestConfiguration,
+        strategy_dsl_version: int = 1,
+        cost_profile_version: int = 1,
+    ) -> str:
+        """
+        Stage-one identity: everything the user chose, excluding the data itself.
+        Known at submission time, so it drives duplicate-active-run protection.
+        """
+        return RunIdentityCalculator._digest(
+            RunIdentityCalculator._canonical_dict(config, strategy_dsl_version, cost_profile_version)
+        )
+
+    @staticmethod
+    def calculate_run_identity(
+        config: BacktestConfiguration,
+        strategy_dsl_version: int = 1,
+        dataset_content_hash: str = "DATASET_DEFAULT_V1",
+        cost_profile_version: int = 1
+    ) -> str:
+        """
+        Stage-two identity: the config identity inputs plus the content hash of the
+        exact candle frame the run used (set by the worker once data is loaded).
+
+        Important Logic:
+        - Keys are sorted and encoded to eliminate dict-ordering nondeterminism.
+        - Identical inputs strictly produce the exact same hex digest.
+        """
+        canonical_dict = RunIdentityCalculator._canonical_dict(
+            config, strategy_dsl_version, cost_profile_version
+        )
+        canonical_dict["dataset_content_hash"] = dataset_content_hash
+        return RunIdentityCalculator._digest(canonical_dict)
